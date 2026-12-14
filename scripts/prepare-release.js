@@ -158,6 +158,42 @@ function renderFlashIconPng(size, { fullBleed = false } = {}) {
   return encodeRgbaPng(size, rgba);
 }
 
+function renderMonochromeBadgePng(size = 96) {
+  const rgba = new Uint8Array(size * size * 4);
+  const center = size / 2;
+  const boltScale = size * 0.84;
+  const boltPoly = ZAP_POLYGON.map(([vx, vy]) => [
+    center + ((vx - 12) / 20) * boltScale,
+    center + ((vy - 12) / 20) * boltScale
+  ]);
+  const ss = 4;
+  const invSamples = 1 / (ss * ss);
+
+  for (let py = 0; py < size; py++) {
+    for (let px = 0; px < size; px++) {
+      let hits = 0;
+      for (let sy = 0; sy < ss; sy++) {
+        const uy = py + (sy + 0.5) / ss;
+        for (let sx = 0; sx < ss; sx++) {
+          const ux = px + (sx + 0.5) / ss;
+          if (pointInPolygon(ux, uy, boltPoly)) {
+            hits++;
+          }
+        }
+      }
+      if (hits > 0) {
+        const idx = (py * size + px) * 4;
+        rgba[idx] = 255;
+        rgba[idx + 1] = 255;
+        rgba[idx + 2] = 255;
+        rgba[idx + 3] = Math.round(hits * invSamples * 255);
+      }
+    }
+  }
+
+  return encodeRgbaPng(size, rgba);
+}
+
 function buildMultiResIco(pngEntries) {
   const header = Buffer.alloc(6);
   header.writeUInt16LE(0, 0); // reserved
@@ -224,6 +260,7 @@ function main() {
   fs.writeFileSync(path.join(mobilePublicDir, 'icon-192.png'), renderFlashIconPng(192, { fullBleed: true }));
   fs.writeFileSync(path.join(mobilePublicDir, 'icon-512.png'), renderFlashIconPng(512, { fullBleed: true }));
   fs.writeFileSync(path.join(mobilePublicDir, 'apple-touch-icon.png'), renderFlashIconPng(180, { fullBleed: true }));
+  fs.writeFileSync(path.join(mobilePublicDir, 'badge-96.png'), renderMonochromeBadgePng(96));
 
   // 2. Resolve OAuth config to bundle into build/oauth.config.json
   const args = process.argv.slice(2);

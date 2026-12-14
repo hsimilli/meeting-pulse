@@ -68,6 +68,7 @@ import {
   checkForMobileRemoteUpdate,
   getNotificationPermissionState,
   MobileNotificationPermission,
+  requestMobileNotificationPermission,
   sendMobileNtfyNotification,
   showMobileSystemNotification
 } from './mobileNotifications';
@@ -117,6 +118,7 @@ export function MobileApp() {
   const [notifPermission, setNotifPermission] = useState<MobileNotificationPermission>(
     getNotificationPermissionState
   );
+  const [notifPromptDismissed, setNotifPromptDismissed] = useState(false);
   const [updateAvailable, setUpdateAvailable] = useState<{
     available: boolean;
     remoteVersion?: string;
@@ -287,6 +289,7 @@ export function MobileApp() {
     void runRemoteUpdateCheck(false);
     const onVis = () => {
       if (document.visibilityState === 'visible') {
+        setNotifPermission(getNotificationPermissionState());
         void runRemoteUpdateCheck(false);
         if (Date.now() - lastSyncAtRef.current >= 30_000) {
           void syncNow();
@@ -839,6 +842,66 @@ export function MobileApp() {
                 </div>
               </div>
             )}
+
+            {!notifPromptDismissed &&
+              (notifPermission === 'default' || notifPermission === 'denied') && (
+                <div
+                  className="m-card"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    padding: '11px 14px',
+                    background:
+                      notifPermission === 'denied'
+                        ? 'rgba(244, 63, 94, 0.1)'
+                        : 'rgba(139, 92, 246, 0.14)',
+                    borderColor:
+                      notifPermission === 'denied'
+                        ? 'rgba(244, 63, 94, 0.4)'
+                        : 'rgba(139, 92, 246, 0.4)'
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 13.5, fontWeight: 700 }}>
+                      {notifPermission === 'denied'
+                        ? 'Notifications are blocked'
+                        : 'Enable meeting notifications'}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      {notifPermission === 'denied'
+                        ? 'Allow notifications for MeetingPulse in Android/Chrome app settings to receive alerts.'
+                        : 'Get lock-screen & status-bar alerts before meetings start.'}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                    {notifPermission === 'default' && (
+                      <button
+                        className="m-btn m-btn-primary m-btn-sm"
+                        onClick={async () => {
+                          const next = await requestMobileNotificationPermission();
+                          setNotifPermission(next);
+                          if (next === 'granted') {
+                            updateState((prev) => ({ ...prev, notificationsEnabled: true }));
+                            setSyncMsg('Meeting notifications enabled!');
+                          }
+                        }}
+                      >
+                        <Bell size={12} />
+                        Enable
+                      </button>
+                    )}
+                    <button
+                      className="m-btn m-btn-ghost m-btn-sm"
+                      onClick={() => setNotifPromptDismissed(true)}
+                      aria-label="Dismiss notification prompt"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
 
             {state.accounts.length === 0 && (
               <div
