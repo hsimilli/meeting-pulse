@@ -57,66 +57,100 @@ function encodeRgbaPng(size, rgba) {
   ]);
 }
 
-function blendPixel(rgba, size, x, y, r, g, b, a) {
-  if (x < 0 || y < 0 || x >= size || y >= size || a <= 0) return;
-  const idx = (y * size + x) * 4;
-  const srcA = Math.min(1, Math.max(0, a));
-  const dstA = rgba[idx + 3] / 255;
-  const outA = srcA + dstA * (1 - srcA);
-  if (outA <= 0) return;
-  rgba[idx] = Math.round((r * srcA + rgba[idx] * dstA * (1 - srcA)) / outA);
-  rgba[idx + 1] = Math.round((g * srcA + rgba[idx + 1] * dstA * (1 - srcA)) / outA);
-  rgba[idx + 2] = Math.round((b * srcA + rgba[idx + 2] * dstA * (1 - srcA)) / outA);
-  rgba[idx + 3] = Math.round(outA * 255);
+const ZAP_POLYGON = [
+  [13, 2],
+  [3, 14],
+  [12, 14],
+  [11, 22],
+  [21, 10],
+  [12, 10]
+];
+
+function pointInPolygon(px, py, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0];
+    const yi = poly[i][1];
+    const xj = poly[j][0];
+    const yj = poly[j][1];
+    const intersect = yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
 }
 
-function renderAppIconPng(size) {
+function insideRoundedSquare(x, y, halfSize, cornerRadius, center) {
+  const inner = halfSize - cornerRadius;
+  const qx = Math.abs(x - center) - inner;
+  const qy = Math.abs(y - center) - inner;
+  const dist = Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0);
+  return dist <= cornerRadius;
+}
+
+function renderFlashIconPng(size, { fullBleed = false } = {}) {
   const rgba = new Uint8Array(size * size * 4);
-  const cx = (size - 1) / 2;
-  const cy = (size - 1) / 2;
-  const outerR = size * 0.45;
-  const ringR = size * 0.29;
-  const coreR = size * 0.13;
+  const center = size / 2;
+  const halfSize = size * 0.45;
+  const cornerRadius = size * 0.24;
+  const boltScale = size * (fullBleed ? 0.62 : 0.66);
+  const boltPoly = ZAP_POLYGON.map(([vx, vy]) => [
+    center + ((vx - 12) / 20) * boltScale,
+    center + ((vy - 12) / 20) * boltScale
+  ]);
+  const shadowOffsetY = Math.max(0.7, size * 0.028);
+  const glowRadius = size * 0.46;
+  const ss = size <= 48 ? 4 : 4;
+  const invSamples = 1 / (ss * ss);
 
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const dx = x - cx;
-      const dy = y - cy;
-      const dist = Math.sqrt(dx * dx + dy * dy);
-      const t = (x + y) / (2 * size);
-      const bgR = Math.round(37 + t * 52);
-      const bgG = Math.round(99 - t * 20);
-      const bgB = Math.round(235 + t * 15);
+  for (let py = 0; py < size; py++) {
+    for (let px = 0; px < size; px++) {
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      let sumA = 0;
 
-      const bgAlpha = Math.max(0, Math.min(1, outerR + 0.8 - dist));
-      if (bgAlpha > 0) {
-        blendPixel(rgba, size, x, y, bgR, bgG, bgB, bgAlpha);
-      }
+      for (let sy = 0; sy < ss; sy++) {
+        const uy = py + (sy + 0.5) / ss;
+        for (let sx = 0; sx < ss; sx++) {
+          const ux = px + (sx + 0.5) / ss;
 
-      const ringWidth = Math.max(1.2, size * 0.045);
-      const ringAlpha = Math.max(0, Math.min(1, ringWidth - Math.abs(dist - ringR)));
-      if (ringAlpha > 0 && bgAlpha > 0.2) {
-        blendPixel(rgba, size, x, y, 147, 197, 253, ringAlpha * 0.92);
-      }
+          if (!fullBleed && !insideRoundedSquare(ux, uy, halfSize, cornerRadius, center)) {
+            continue;
+          }
 
-      const coreAlpha = Math.max(0, Math.min(1, coreR + 0.6 - dist));
-      if (coreAlpha > 0) {
-        blendPixel(rgba, size, x, y, 255, 255, 255, coreAlpha);
-      }
-    }
-  }
+          const t = Math.max(0, Math.min(1, (ux + uy) / (2 * size)));
+          const glowDist = Math.hypot(ux - center, uy - (center - size * 0.04));
+          const glow = Math.max(0, 1 - glowDist / glowRadius);
 
-  // Clock hand
-  const steps = Math.max(8, Math.round(size * 0.26));
-  const thickness = Math.max(1, Math.round(size * 0.035));
-  for (let i = 0; i <= steps; i++) {
-    const hx = Math.round(cx + i * 0.65);
-    const hy = Math.round(cy - i * 0.72);
-    for (let oy = -thickness; oy <= thickness; oy++) {
-      for (let ox = -thickness; ox <= thickness; ox++) {
-        if (ox * ox + oy * oy <= thickness * thickness) {
-          blendPixel(rgba, size, hx + ox, hy + oy, 255, 255, 255, 0.96);
+          let r = 59 + t * (139 - 59) + glow * 22;
+          let g = 130 + t * (92 - 130) + glow * 16;
+          let b = 246 + t * (246 - 246) + glow * 9;
+
+          if (pointInPolygon(ux, uy, boltPoly)) {
+            r = 255;
+            g = 255;
+            b = 255;
+          } else if (pointInPolygon(ux, uy - shadowOffsetY, boltPoly)) {
+            const sa = 0.26;
+            r = r * (1 - sa) + 15 * sa;
+            g = g * (1 - sa) + 23 * sa;
+            b = b * (1 - sa) + 42 * sa;
+          }
+
+          sumR += Math.min(255, r);
+          sumG += Math.min(255, g);
+          sumB += Math.min(255, b);
+          sumA += 255;
         }
+      }
+
+      if (sumA > 0) {
+        const idx = (py * size + px) * 4;
+        const avgA = sumA * invSamples;
+        rgba[idx] = Math.round(sumR / (sumA / 255));
+        rgba[idx + 1] = Math.round(sumG / (sumA / 255));
+        rgba[idx + 2] = Math.round(sumB / (sumA / 255));
+        rgba[idx + 3] = Math.round(avgA);
       }
     }
   }
@@ -177,19 +211,19 @@ function main() {
   const sizes = [16, 32, 48, 256];
   const pngEntries = sizes.map((size) => ({
     size,
-    buffer: renderAppIconPng(size)
+    buffer: renderFlashIconPng(size, { fullBleed: false })
   }));
   fs.writeFileSync(path.join(buildDir, 'icon.png'), pngEntries[pngEntries.length - 1].buffer);
   fs.writeFileSync(path.join(buildDir, 'icon.ico'), buildMultiResIco(pngEntries));
 
-  // 1b. Generate PWA icons inside public-mobile/
+  // 1b. Generate full-bleed maskable PWA icons inside public-mobile/
   const mobilePublicDir = path.join(rootDir, 'public-mobile');
   if (!fs.existsSync(mobilePublicDir)) {
     fs.mkdirSync(mobilePublicDir, { recursive: true });
   }
-  fs.writeFileSync(path.join(mobilePublicDir, 'icon-192.png'), renderAppIconPng(192));
-  fs.writeFileSync(path.join(mobilePublicDir, 'icon-512.png'), renderAppIconPng(512));
-  fs.writeFileSync(path.join(mobilePublicDir, 'apple-touch-icon.png'), renderAppIconPng(180));
+  fs.writeFileSync(path.join(mobilePublicDir, 'icon-192.png'), renderFlashIconPng(192, { fullBleed: true }));
+  fs.writeFileSync(path.join(mobilePublicDir, 'icon-512.png'), renderFlashIconPng(512, { fullBleed: true }));
+  fs.writeFileSync(path.join(mobilePublicDir, 'apple-touch-icon.png'), renderFlashIconPng(180, { fullBleed: true }));
 
   // 2. Resolve OAuth config to bundle into build/oauth.config.json
   const args = process.argv.slice(2);

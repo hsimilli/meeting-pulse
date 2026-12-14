@@ -52,8 +52,8 @@ export async function showMobileSystemNotification(params: {
 
   const options: NotificationOptions & { vibrate?: number[] } = {
     body: params.body,
-    icon: './icon-192.png',
-    badge: './icon-192.png',
+    icon: './icon-192.png?v=2',
+    badge: './icon-192.png?v=2',
     tag: params.tag || 'meetingpulse-alert',
     requireInteraction: Boolean(params.urgent),
     vibrate: params.urgent ? [250, 100, 250, 100, 350] : [180, 80, 180],

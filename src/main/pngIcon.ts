@@ -61,79 +61,115 @@ function encodeRgbaPng(width: number, height: number, rgba: Uint8Array): Buffer 
   ]);
 }
 
-function blendPixel(
-  rgba: Uint8Array,
-  width: number,
-  x: number,
-  y: number,
-  r: number,
-  g: number,
-  b: number,
-  a: number
-): void {
-  if (x < 0 || y < 0 || x >= width || y >= width || a <= 0) return;
-  const idx = (y * width + x) * 4;
-  const srcA = Math.min(1, Math.max(0, a));
-  const dstA = rgba[idx + 3] / 255;
-  const outA = srcA + dstA * (1 - srcA);
-  if (outA <= 0) return;
+const ZAP_POLYGON: ReadonlyArray<[number, number]> = [
+  [13, 2],
+  [3, 14],
+  [12, 14],
+  [11, 22],
+  [21, 10],
+  [12, 10]
+];
 
-  rgba[idx] = Math.round((r * srcA + rgba[idx] * dstA * (1 - srcA)) / outA);
-  rgba[idx + 1] = Math.round((g * srcA + rgba[idx + 1] * dstA * (1 - srcA)) / outA);
-  rgba[idx + 2] = Math.round((b * srcA + rgba[idx + 2] * dstA * (1 - srcA)) / outA);
-  rgba[idx + 3] = Math.round(outA * 255);
+function pointInPolygon(px: number, py: number, poly: ReadonlyArray<[number, number]>): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0];
+    const yi = poly[i][1];
+    const xj = poly[j][0];
+    const yj = poly[j][1];
+    const intersect = yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
 }
 
-const PALETTES: Record<TrayIconVariant, { bg: [number, number, number]; ring: [number, number, number]; core: [number, number, number] }> = {
-  normal: { bg: [37, 99, 235], ring: [96, 165, 250], core: [255, 255, 255] },
-  'heads-up': { bg: [217, 119, 6], ring: [251, 191, 36], core: [255, 255, 255] },
-  takeover: { bg: [225, 29, 72], ring: [253, 164, 175], core: [255, 255, 255] },
-  paused: { bg: [71, 85, 105], ring: [148, 163, 184], core: [226, 232, 240] }
+function insideRoundedSquare(
+  x: number,
+  y: number,
+  halfSize: number,
+  cornerRadius: number,
+  center: number
+): boolean {
+  const inner = halfSize - cornerRadius;
+  const qx = Math.abs(x - center) - inner;
+  const qy = Math.abs(y - center) - inner;
+  const dist = Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0);
+  return dist <= cornerRadius;
+}
+
+const PALETTES: Record<
+  TrayIconVariant,
+  { start: [number, number, number]; end: [number, number, number]; bolt: [number, number, number] }
+> = {
+  normal: { start: [59, 130, 246], end: [139, 92, 246], bolt: [255, 255, 255] },
+  'heads-up': { start: [245, 158, 11], end: [217, 119, 6], bolt: [255, 255, 255] },
+  takeover: { start: [244, 63, 94], end: [225, 29, 72], bolt: [255, 255, 255] },
+  paused: { start: [100, 116, 139], end: [71, 85, 105], bolt: [226, 232, 240] }
 };
 
 export function createTrayIconPng(variant: TrayIconVariant, size = 32): Buffer {
   const rgba = new Uint8Array(size * size * 4);
-  const cx = (size - 1) / 2;
-  const cy = (size - 1) / 2;
-  const outerR = size * 0.44;
-  const ringR = size * 0.28;
-  const coreR = size * 0.14;
   const palette = PALETTES[variant];
+  const center = size / 2;
+  const halfSize = size * 0.46;
+  const cornerRadius = size * 0.24;
+  const boltScale = size * 0.68;
+  const boltPoly: Array<[number, number]> = ZAP_POLYGON.map(([vx, vy]) => [
+    center + ((vx - 12) / 20) * boltScale,
+    center + ((vy - 12) / 20) * boltScale
+  ]);
+  const shadowOffsetY = Math.max(0.5, size * 0.03);
+  const ss = 4;
+  const invSamples = 1 / (ss * ss);
 
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const dx = x - cx;
-      const dy = y - cy;
-      const dist = Math.sqrt(dx * dx + dy * dy);
+  for (let py = 0; py < size; py++) {
+    for (let px = 0; px < size; px++) {
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      let sumA = 0;
 
-      // Soft anti-aliased filled circle badge
-      const bgAlpha = Math.max(0, Math.min(1, outerR + 0.75 - dist));
-      if (bgAlpha > 0) {
-        blendPixel(rgba, size, x, y, palette.bg[0], palette.bg[1], palette.bg[2], bgAlpha);
+      for (let sy = 0; sy < ss; sy++) {
+        const uy = py + (sy + 0.5) / ss;
+        for (let sx = 0; sx < ss; sx++) {
+          const ux = px + (sx + 0.5) / ss;
+
+          if (!insideRoundedSquare(ux, uy, halfSize, cornerRadius, center)) {
+            continue;
+          }
+
+          const t = Math.max(0, Math.min(1, (ux + uy) / (2 * size)));
+          let r = palette.start[0] + t * (palette.end[0] - palette.start[0]);
+          let g = palette.start[1] + t * (palette.end[1] - palette.start[1]);
+          let b = palette.start[2] + t * (palette.end[2] - palette.start[2]);
+
+          if (pointInPolygon(ux, uy, boltPoly)) {
+            r = palette.bolt[0];
+            g = palette.bolt[1];
+            b = palette.bolt[2];
+          } else if (pointInPolygon(ux, uy - shadowOffsetY, boltPoly)) {
+            const sa = 0.25;
+            r = r * (1 - sa) + 15 * sa;
+            g = g * (1 - sa) + 23 * sa;
+            b = b * (1 - sa) + 42 * sa;
+          }
+
+          sumR += r;
+          sumG += g;
+          sumB += b;
+          sumA += 255;
+        }
       }
 
-      // Pulse ring
-      const ringDist = Math.abs(dist - ringR);
-      const ringAlpha = Math.max(0, Math.min(1, 1.5 - ringDist));
-      if (ringAlpha > 0 && bgAlpha > 0.2) {
-        blendPixel(rgba, size, x, y, palette.ring[0], palette.ring[1], palette.ring[2], ringAlpha * 0.9);
-      }
-
-      // Inner bright core / clock hands hint
-      const coreAlpha = Math.max(0, Math.min(1, coreR + 0.6 - dist));
-      if (coreAlpha > 0) {
-        blendPixel(rgba, size, x, y, palette.core[0], palette.core[1], palette.core[2], coreAlpha);
+      if (sumA > 0) {
+        const idx = (py * size + px) * 4;
+        const avgA = sumA * invSamples;
+        rgba[idx] = Math.round(sumR / (sumA / 255));
+        rgba[idx + 1] = Math.round(sumG / (sumA / 255));
+        rgba[idx + 2] = Math.round(sumB / (sumA / 255));
+        rgba[idx + 3] = Math.round(avgA);
       }
     }
-  }
-
-  // Crisp small clock hand notch pointing top-right
-  const handLen = Math.round(size * 0.2);
-  for (let i = 0; i <= handLen; i++) {
-    const hx = Math.round(cx + i * 0.65);
-    const hy = Math.round(cy - i * 0.75);
-    blendPixel(rgba, size, hx, hy, palette.core[0], palette.core[1], palette.core[2], 0.95);
-    blendPixel(rgba, size, hx + 1, hy, palette.core[0], palette.core[1], palette.core[2], 0.55);
   }
 
   return encodeRgbaPng(size, size, rgba);
