@@ -39,6 +39,7 @@ import {
 import {
   consumeGoogleWebRedirect,
   DEFAULT_GOOGLE_WEB_CLIENT_ID,
+  getCanonicalRedirectUri,
   startGoogleWebSignIn
 } from './googleWebAuth';
 import {
@@ -153,45 +154,45 @@ export function MobileApp() {
   // Consume Google OAuth implicit redirect on mount if returning from accounts.google.com
   useEffect(() => {
     let active = true;
+    const initial = loadMobileState();
     void consumeGoogleWebRedirect()
       .then((res) => {
         if (!active) return;
         if (res) {
-          setState((prev) => {
-            const exists = prev.accounts.findIndex((a) => a.email === res.email);
-            const nextAccounts = [...prev.accounts];
-            const entry: MobileGoogleAccount = {
-              email: res.email,
-              accessToken: res.accessToken,
-              expiresAt: res.expiresAt,
-              selectedCalendarIds:
-                exists >= 0 ? nextAccounts[exists].selectedCalendarIds : ['primary'],
-              calendars: exists >= 0 ? nextAccounts[exists].calendars : [],
-              lastSyncedAt: null,
-              error: null
-            };
-            if (exists >= 0) nextAccounts[exists] = entry;
-            else nextAccounts.push(entry);
+          const exists = initial.accounts.findIndex((a) => a.email === res.email);
+          const nextAccounts = [...initial.accounts];
+          const entry: MobileGoogleAccount = {
+            email: res.email,
+            accessToken: res.accessToken,
+            expiresAt: res.expiresAt,
+            selectedCalendarIds:
+              exists >= 0 ? nextAccounts[exists].selectedCalendarIds : ['primary'],
+            calendars: exists >= 0 ? nextAccounts[exists].calendars : [],
+            lastSyncedAt: null,
+            error: null
+          };
+          if (exists >= 0) nextAccounts[exists] = entry;
+          else nextAccounts.push(entry);
 
-            const nextState: MobilePersistedState = {
-              ...prev,
-              mode: 'google',
-              userEmail: res.email,
-              accounts: nextAccounts
-            };
-            saveMobileState(nextState);
-            void syncNow(nextState);
-            return nextState;
-          });
+          const nextState: MobilePersistedState = {
+            ...initial,
+            mode: 'google',
+            userEmail: res.email,
+            accounts: nextAccounts
+          };
+          saveMobileState(nextState);
+          setState(nextState);
           setTab('accounts');
           setSyncMsg(`Connected ${res.email}!`);
+          void syncNow(nextState);
         } else {
-          void syncNow(state);
+          void syncNow(initial);
         }
       })
       .catch((err) => {
+        if (!active) return;
         setSyncMsg(err instanceof Error ? err.message : String(err));
-        void syncNow(state);
+        void syncNow(initial);
       });
     return () => {
       active = false;
@@ -385,7 +386,19 @@ export function MobileApp() {
 
       <main className="m-content">
         {syncMsg && (
-          <div className="m-card" style={{ fontSize: 12.5, color: '#93c5fd', padding: '10px 14px' }}>
+          <div
+            className="m-card"
+            style={{
+              fontSize: 12.5,
+              color: /error|fail|mismatch|blocked|cancelled|expired/i.test(syncMsg)
+                ? '#fda4af'
+                : '#93c5fd',
+              borderColor: /error|fail|mismatch|blocked|cancelled|expired/i.test(syncMsg)
+                ? 'rgba(244, 63, 94, 0.5)'
+                : undefined,
+              padding: '10px 14px'
+            }}
+          >
             {syncMsg}
           </div>
         )}
@@ -660,7 +673,7 @@ export function MobileApp() {
                   />
                   <div style={{ fontSize: 11.5, marginTop: 8 }}>
                     Origin: <code>{window.location.origin}</code> · Redirect:{' '}
-                    <code>{`${window.location.origin}${window.location.pathname}`}</code>
+                    <code>{getCanonicalRedirectUri()}</code>
                   </div>
                 </div>
               </details>

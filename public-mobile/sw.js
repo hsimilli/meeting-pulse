@@ -1,4 +1,4 @@
-const CACHE_NAME = 'meetingpulse-mobile-v1';
+const CACHE_NAME = 'meetingpulse-mobile-v2';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -24,6 +24,20 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
+  // Always let OAuth redirects & HTML navigations hit the network fresh
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      fetch(req, { cache: 'no-store' })
+        .then((res) => {
+          const copy = res.clone();
+          void caches.open(CACHE_NAME).then((cache) => cache.put('./', copy));
+          return res;
+        })
+        .catch(() => caches.match('./'))
+    );
+    return;
+  }
+
   event.respondWith(
     fetch(req)
       .then((res) => {
@@ -31,6 +45,6 @@ self.addEventListener('fetch', (event) => {
         void caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
         return res;
       })
-      .catch(() => caches.match(req).then((cached) => cached || caches.match('./')))
+      .catch(() => caches.match(req))
   );
 });
