@@ -4,13 +4,16 @@ import {
   Calendar,
   CheckCircle2,
   Coffee,
+  Download,
   ExternalLink,
   RefreshCw,
+  Share,
   SkipForward,
   Sparkles,
   Star,
   Users,
   VolumeX,
+  X,
   Zap
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -52,6 +55,24 @@ import {
 
 type MobileTab = 'today' | 'briefing' | 'insights' | 'accounts';
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+function detectStandalone(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.matchMedia('(display-mode: standalone)').matches ||
+    Boolean((navigator as unknown as { standalone?: boolean }).standalone)
+  );
+}
+
+function detectIos(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /iphone|ipad|ipod/i.test(navigator.userAgent);
+}
+
 const MOBILE_ACTIVITY: ActivityContext = {
   idleSeconds: 0,
   processName: 'Mobile',
@@ -69,6 +90,42 @@ export function MobileApp() {
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
   const [clientIdDraft, setClientIdDraft] = useState(state.webClientId);
   const lastAlertKey = useRef<string>('');
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isStandalone, setIsStandalone] = useState<boolean>(detectStandalone);
+  const [showInstallModal, setShowInstallModal] = useState(false);
+  const [installDismissed, setInstallDismissed] = useState(false);
+  const isIos = useMemo(() => detectIos(), []);
+
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onInstalled = () => {
+      setIsStandalone(true);
+      setDeferredPrompt(null);
+      setShowInstallModal(false);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+
+  const handleInstallClick = async () => {
+    if (deferredPrompt) {
+      await deferredPrompt.prompt();
+      const choice = await deferredPrompt.userChoice;
+      if (choice.outcome === 'accepted') {
+        setIsStandalone(true);
+      }
+      setDeferredPrompt(null);
+      return;
+    }
+    setShowInstallModal(true);
+  };
 
   const updateState = useCallback((updater: (prev: MobilePersistedState) => MobilePersistedState) => {
     setState((prev) => {
@@ -374,14 +431,25 @@ export function MobileApp() {
             </div>
           </div>
         </div>
-        <button
-          className="m-btn m-btn-secondary m-btn-sm"
-          onClick={() => void syncNow(state)}
-          disabled={syncing}
-        >
-          <RefreshCw size={13} />
-          {syncing ? 'Syncing' : 'Sync'}
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {!isStandalone && (
+            <button
+              className="m-btn m-btn-primary m-btn-sm"
+              onClick={() => void handleInstallClick()}
+            >
+              <Download size={13} />
+              Install
+            </button>
+          )}
+          <button
+            className="m-btn m-btn-secondary m-btn-sm"
+            onClick={() => void syncNow(state)}
+            disabled={syncing}
+          >
+            <RefreshCw size={13} />
+            {syncing ? 'Syncing' : 'Sync'}
+          </button>
+        </div>
       </header>
 
       <main className="m-content">
@@ -438,6 +506,44 @@ export function MobileApp() {
 
         {tab === 'today' && (
           <>
+            {!isStandalone && !installDismissed && (
+              <div
+                className="m-card"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  padding: '11px 14px',
+                  background: 'rgba(59, 130, 246, 0.12)',
+                  borderColor: 'rgba(59, 130, 246, 0.35)'
+                }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 13.5, fontWeight: 700 }}>Install MeetingPulse App</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                    Add to your Home Screen for full-screen quick access
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                  <button
+                    className="m-btn m-btn-primary m-btn-sm"
+                    onClick={() => void handleInstallClick()}
+                  >
+                    <Download size={12} />
+                    Install
+                  </button>
+                  <button
+                    className="m-btn m-btn-ghost m-btn-sm"
+                    onClick={() => setInstallDismissed(true)}
+                    aria-label="Dismiss install banner"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+            )}
+
             {state.accounts.length === 0 && (
               <div
                 className="m-card"
@@ -759,6 +865,68 @@ export function MobileApp() {
           </>
         )}
       </main>
+
+      {showInstallModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 50,
+            background: 'rgba(4, 7, 15, 0.8)',
+            backdropFilter: 'blur(8px)',
+            display: 'flex',
+            alignItems: 'flex-end',
+            justifyContent: 'center',
+            padding: 16
+          }}
+          onClick={() => setShowInstallModal(false)}
+        >
+          <div
+            className="m-card"
+            style={{ width: '100%', maxWidth: 460, padding: 20, marginBottom: 'env(safe-area-inset-bottom)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <h3 style={{ fontSize: 16, fontWeight: 700 }}>Install MeetingPulse on Your Phone</h3>
+              <button className="m-btn m-btn-ghost m-btn-sm" onClick={() => setShowInstallModal(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            {isIos ? (
+              <ol style={{ paddingLeft: 20, fontSize: 13.5, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+                <li>
+                  Tap the <strong style={{ color: 'var(--text-primary)' }}>Share</strong> button (<Share size={13} style={{ verticalAlign: 'middle' }} />) at the bottom of Safari.
+                </li>
+                <li>
+                  Scroll down and tap <strong style={{ color: 'var(--text-primary)' }}>Add to Home Screen</strong>.
+                </li>
+                <li>
+                  Tap <strong style={{ color: 'var(--text-primary)' }}>Add</strong> in the top-right corner.
+                </li>
+              </ol>
+            ) : (
+              <ol style={{ paddingLeft: 20, fontSize: 13.5, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+                <li>
+                  Tap the browser menu (<strong style={{ color: 'var(--text-primary)' }}>⋮</strong>) in the top-right corner of Chrome.
+                </li>
+                <li>
+                  Tap <strong style={{ color: 'var(--text-primary)' }}>Add to Home screen</strong> or <strong style={{ color: 'var(--text-primary)' }}>Install app</strong>.
+                </li>
+                <li>
+                  Confirm <strong style={{ color: 'var(--text-primary)' }}>Install</strong>.
+                </li>
+              </ol>
+            )}
+            <button
+              className="m-btn m-btn-primary"
+              style={{ width: '100%', marginTop: 14 }}
+              onClick={() => setShowInstallModal(false)}
+            >
+              Got it
+            </button>
+          </div>
+        </div>
+      )}
 
       <nav className="m-tabbar">
         <button className={`m-tab ${tab === 'today' ? 'active' : ''}`} onClick={() => setTab('today')}>

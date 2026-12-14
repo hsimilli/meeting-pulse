@@ -1,4 +1,4 @@
-const CACHE_NAME = 'meetingpulse-mobile-v2';
+const CACHE_NAME = 'meetingpulse-mobile-v3';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
