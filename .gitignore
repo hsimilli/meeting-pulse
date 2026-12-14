@@ -8,3 +8,6 @@ build/oauth.config.json
 *client_secret*.json
 public-mobile/icon-*.png
 public-mobile/apple-touch-icon.png
+functions/node_modules/
+functions/lib/
+.firebase/

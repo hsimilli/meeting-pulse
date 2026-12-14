@@ -31,10 +31,9 @@ export interface MobilePersistedState {
   eventActions: Record<string, EventActionState>;
   soundEnabled: boolean;
   notificationsEnabled: boolean;
-  ntfyEnabled: boolean;
-  ntfyServerUrl: string;
-  ntfyTopic: string;
-  ntfyPrivacyMode: boolean;
+  pushEnabled: boolean;
+  pushPrivacyMode: boolean;
+  fcmToken: string;
   headsUpMinutes: number;
   takeoverMinutes: number;
   adaptiveEscalation: boolean;
@@ -54,10 +53,9 @@ export function loadMobileState(): MobilePersistedState {
     eventActions: {},
     soundEnabled: true,
     notificationsEnabled: true,
-    ntfyEnabled: false,
-    ntfyServerUrl: 'https://ntfy.sh',
-    ntfyTopic: '',
-    ntfyPrivacyMode: false,
+    pushEnabled: false,
+    pushPrivacyMode: false,
+    fcmToken: '',
     headsUpMinutes: 3,
     takeoverMinutes: 1,
     adaptiveEscalation: true,
@@ -228,10 +226,8 @@ export function mergeMobileSyncPayload(
     ...prev,
     headsUpMinutes,
     takeoverMinutes,
-    ntfyEnabled: payload.mobilePush.enabled,
-    ntfyServerUrl: payload.mobilePush.serverUrl || prev.ntfyServerUrl,
-    ntfyTopic: payload.mobilePush.topic || prev.ntfyTopic,
-    ntfyPrivacyMode: payload.mobilePush.privacyMode,
+    pushEnabled: payload.mobilePush.enabled,
+    pushPrivacyMode: payload.mobilePush.privacyMode,
     learningByMode: {
       demo: mergeSyncIntoLearning(prev.learningByMode.demo, payload),
       google: mergeSyncIntoLearning(prev.learningByMode.google, payload)

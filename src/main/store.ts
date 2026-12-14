@@ -1,4 +1,3 @@
-import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -29,6 +28,14 @@ export interface PersistedGoogleAccount {
   lastSyncedAt?: number | null;
 }
 
+export interface PersistedFirebaseSession {
+  uid: string;
+  email: string;
+  idToken: string;
+  refreshToken: string;
+  expiresAt: number;
+}
+
 export interface PersistedState {
   version: number;
   settings: AppSettings;
@@ -39,6 +46,8 @@ export interface PersistedState {
   googleAccounts: PersistedGoogleAccount[];
   oauthTokensEncrypted?: string;
   oauthTokensPlain?: OAuthTokens;
+  firebaseAuthEncrypted?: string;
+  firebaseAuthPlain?: PersistedFirebaseSession;
   lastBriefingDateKeys: {
     morning?: string;
     afternoon?: string;
@@ -46,16 +55,9 @@ export interface PersistedState {
   eventActions: Record<string, EventActionState>;
 }
 
-export function generateMobileTopic(): string {
-  return `mp-${crypto.randomBytes(16).toString('hex')}`;
-}
-
 export function createDefaultMobilePushSettings(): MobilePushSettings {
   return {
     enabled: false,
-    serverUrl: 'https://ntfy.sh',
-    topic: generateMobileTopic(),
-    authToken: '',
     mode: 'away-or-high-risk',
     sendBriefings: true,
     awayThresholdSeconds: 45,
@@ -208,17 +210,28 @@ export function mergePersistedState(raw: unknown): PersistedState {
   if (!raw || typeof raw !== 'object') return base;
   const obj = raw as Partial<PersistedState> & { learning?: LearningState };
 
+  const rawPush = (obj.settings?.mobilePush ?? {}) as Partial<MobilePushSettings>;
   const settings: AppSettings = {
     ...base.settings,
     ...(obj.settings ?? {}),
     mobilePush: {
-      ...base.settings.mobilePush,
-      ...(obj.settings?.mobilePush ?? {})
+      enabled:
+        typeof rawPush.enabled === 'boolean' ? rawPush.enabled : base.settings.mobilePush.enabled,
+      mode: rawPush.mode ?? base.settings.mobilePush.mode,
+      sendBriefings:
+        typeof rawPush.sendBriefings === 'boolean'
+          ? rawPush.sendBriefings
+          : base.settings.mobilePush.sendBriefings,
+      awayThresholdSeconds:
+        typeof rawPush.awayThresholdSeconds === 'number'
+          ? rawPush.awayThresholdSeconds
+          : base.settings.mobilePush.awayThresholdSeconds,
+      privacyMode:
+        typeof rawPush.privacyMode === 'boolean'
+          ? rawPush.privacyMode
+          : base.settings.mobilePush.privacyMode
     }
   };
-  if (!settings.mobilePush.topic?.trim()) {
-    settings.mobilePush.topic = generateMobileTopic();
-  }
 
   let demoLearning = base.learningByMode.demo;
   let googleLearning = base.learningByMode.google;
@@ -277,6 +290,8 @@ export function mergePersistedState(raw: unknown): PersistedState {
       google: googleLearning
     },
     googleAccounts,
+    firebaseAuthEncrypted: obj.firebaseAuthEncrypted,
+    firebaseAuthPlain: obj.firebaseAuthPlain,
     lastBriefingDateKeys: obj.lastBriefingDateKeys ?? {},
     eventActions: obj.eventActions ?? {}
   };
@@ -397,35 +412,73 @@ export class StateStore {
     }
   }
 
+  private encodeSecret<T>(payload: T, refusalMessage: string): {
+    encrypted?: string;
+    plain?: T;
+  } {
+    const serialized = JSON.stringify(payload);
+    if (this.crypto && this.crypto.isAvailable()) {
+      return { encrypted: this.crypto.encrypt(serialized) };
+    }
+    if (!this.allowPlaintextTokenFallback) {
+      throw new Error(refusalMessage);
+    }
+    return { plain: payload };
+  }
+
+  private decodeSecret<T>(encrypted?: string, plain?: T): T | null {
+    if (encrypted && this.crypto && this.crypto.isAvailable()) {
+      try {
+        return JSON.parse(this.crypto.decrypt(encrypted)) as T;
+      } catch {
+        return null;
+      }
+    }
+    return plain ?? null;
+  }
+
   private encodeTokens(tokens: OAuthTokens): {
     oauthTokensEncrypted?: string;
     oauthTokensPlain?: OAuthTokens;
   } {
-    const serialized = JSON.stringify(tokens);
-    if (this.crypto && this.crypto.isAvailable()) {
-      return { oauthTokensEncrypted: this.crypto.encrypt(serialized) };
-    }
-    if (!this.allowPlaintextTokenFallback) {
-      throw new Error(
-        'Secure OS token encryption is unavailable; refusing to persist unencrypted Google OAuth tokens.'
-      );
-    }
-    return { oauthTokensPlain: tokens };
+    const res = this.encodeSecret(
+      tokens,
+      'Secure OS token encryption is unavailable; refusing to persist unencrypted Google OAuth tokens.'
+    );
+    return {
+      oauthTokensEncrypted: res.encrypted,
+      oauthTokensPlain: res.plain
+    };
   }
 
   private decodeTokens(acc: {
     oauthTokensEncrypted?: string;
     oauthTokensPlain?: OAuthTokens;
   }): OAuthTokens | null {
-    if (acc.oauthTokensEncrypted && this.crypto && this.crypto.isAvailable()) {
-      try {
-        const plain = this.crypto.decrypt(acc.oauthTokensEncrypted);
-        return JSON.parse(plain) as OAuthTokens;
-      } catch {
-        return null;
-      }
-    }
-    return acc.oauthTokensPlain ?? null;
+    return this.decodeSecret(acc.oauthTokensEncrypted, acc.oauthTokensPlain);
+  }
+
+  getFirebaseSession(): PersistedFirebaseSession | null {
+    return this.decodeSecret(
+      this.state.firebaseAuthEncrypted,
+      this.state.firebaseAuthPlain
+    );
+  }
+
+  setFirebaseSession(session: PersistedFirebaseSession): void {
+    const res = this.encodeSecret(
+      session,
+      'Secure OS token encryption is unavailable; refusing to persist unencrypted Firebase auth tokens.'
+    );
+    this.state.firebaseAuthEncrypted = res.encrypted;
+    this.state.firebaseAuthPlain = res.plain;
+    this.save();
+  }
+
+  clearFirebaseSession(): void {
+    delete this.state.firebaseAuthEncrypted;
+    delete this.state.firebaseAuthPlain;
+    this.save();
   }
 
   getGoogleAccounts(): PersistedGoogleAccount[] {

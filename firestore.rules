@@ -1,0 +1,274 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model (Standard edition `(default)` database)
+    // ===============================================================
+    //
+    // All timestamps (updatedAt, createdAt, pausedUntil, snoozedUntil,
+    // startMs, endMs) are numeric Unix epoch milliseconds (`is number`).
+    //
+    // Collection: users
+    // Document ID: {uid} (Firebase Auth UID)
+    // Fields:
+    //   - email: string (optional, <= 200 chars)
+    //   - headsUpMinutes: number (optional, 1..30)
+    //   - takeoverMinutes: number (optional, 0..10)
+    //   - adaptiveEscalation: bool (optional)
+    //   - pushEnabled: bool (optional)
+    //   - pushMode: string (optional, 'always' | 'away-or-high-risk' | 'takeover-only')
+    //   - pushSendBriefings: bool (optional)
+    //   - pushAwayThresholdSeconds: number (optional, 10..600)
+    //   - pushPrivacyMode: bool (optional)
+    //   - pausedUntil: number | null (optional)
+    //   - vipSeries: list (optional, <= 60 items)
+    //   - mutedSeries: list (optional, <= 60 items)
+    //   - vipAttendees: list (optional, <= 60 items)
+    //   - updatedAt: number (required)
+    //
+    // Subcollection: users/{uid}/devices
+    // Document ID: {deviceId}
+    // Fields:
+    //   - fcmToken: string (required, 20..512 chars)
+    //   - platform: string (required, <= 40 chars)
+    //   - label: string (optional, <= 100 chars)
+    //   - updatedAt: number (required)
+    //
+    // Subcollection: users/{uid}/eventActions
+    // Document ID: {actionKey}
+    // Fields:
+    //   - eventId: string (required, 1..300 chars)
+    //   - action: string | null (optional, 'joined' | 'already-in' | 'skipped')
+    //   - snoozedUntil: number | null (optional)
+    //   - snoozeCount: number (required, 0..100)
+    //   - updatedAt: number (required)
+    //
+    // Subcollection: users/{uid}/upcomingMeetings
+    // Document ID: {meetingKey}
+    // Fields:
+    //   - eventId: string (required, 1..300 chars)
+    //   - title: string (required, <= 240 chars)
+    //   - startMs: number (required)
+    //   - endMs: number (required)
+    //   - meetingUrl: string | null (optional, <= 2048 chars)
+    //   - calendarName: string | null (optional, <= 120 chars)
+    //   - importanceScore: number (required, 0..100)
+    //   - importanceTier: string (required, 'vip' | 'high' | 'normal' | 'low')
+    //   - missRiskLevel: string (required, 'high' | 'medium' | 'low')
+    //   - effectiveHeadsUpMin: number (required, 0..60)
+    //   - effectiveTakeoverMin: number (required, 0..60)
+    //   - muted: bool (required)
+    //   - headsUpSent: bool (optional)
+    //   - takeoverSent: bool (optional)
+    //   - updatedAt: number (required)
+    //
+    // Subcollection: users/{uid}/pushRequests
+    // Document ID: {reqId} (client create-only; Admin SDK updates status/sentCount/processedAt)
+    // Fields:
+    //   - status: string (required, 'pending')
+    //   - kind: string (required, 'test' | 'alert' | 'briefing')
+    //   - title: string (required, 1..160 chars)
+    //   - body: string (required, <= 600 chars)
+    //   - url: string | null (optional, <= 2048 chars)
+    //   - stage: string (optional, 'heads-up' | 'takeover' | 'briefing' | 'test')
+    //   - privacyMode: bool (required)
+    //   - createdAt: number (required)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function isStringInRange(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isNumberInRange(val, minVal, maxVal) {
+      return val is number && val >= minVal && val <= maxVal;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalNullableString(data, field, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isOptionalNullableNumber(data, field) {
+      return !(field in data) || data[field] == null || data[field] is number;
+    }
+
+    function isOptionalNumberInRange(data, field, minVal, maxVal) {
+      return !(field in data) || isNumberInRange(data[field], minVal, maxVal);
+    }
+
+    function isOptionalList(data, field, maxSize) {
+      return !(field in data) || (data[field] is list && data[field].size() <= maxSize);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in both create and update where applicable)
+    // ===============================================================
+
+    function isValidUserProfile(data) {
+      return hasOnlyAllowedFields(data, [
+               'email', 'headsUpMinutes', 'takeoverMinutes', 'adaptiveEscalation',
+               'pushEnabled', 'pushMode', 'pushSendBriefings',
+               'pushAwayThresholdSeconds', 'pushPrivacyMode', 'pausedUntil',
+               'vipSeries', 'mutedSeries', 'vipAttendees', 'updatedAt'
+             ]) &&
+             hasRequiredFields(data, ['updatedAt']) &&
+             data.updatedAt is number &&
+             isOptionalString(data, 'email', 200) &&
+             isOptionalNumberInRange(data, 'headsUpMinutes', 1, 30) &&
+             isOptionalNumberInRange(data, 'takeoverMinutes', 0, 10) &&
+             isOptionalBool(data, 'adaptiveEscalation') &&
+             isOptionalBool(data, 'pushEnabled') &&
+             (!('pushMode' in data) ||
+              (data.pushMode is string &&
+               data.pushMode in ['always', 'away-or-high-risk', 'takeover-only'])) &&
+             isOptionalBool(data, 'pushSendBriefings') &&
+             isOptionalNumberInRange(data, 'pushAwayThresholdSeconds', 10, 600) &&
+             isOptionalBool(data, 'pushPrivacyMode') &&
+             isOptionalNullableNumber(data, 'pausedUntil') &&
+             isOptionalList(data, 'vipSeries', 60) &&
+             isOptionalList(data, 'mutedSeries', 60) &&
+             isOptionalList(data, 'vipAttendees', 60);
+    }
+
+    function isValidDevice(data) {
+      return hasOnlyAllowedFields(data, ['fcmToken', 'platform', 'label', 'updatedAt']) &&
+             hasRequiredFields(data, ['fcmToken', 'platform', 'updatedAt']) &&
+             isStringInRange(data.fcmToken, 20, 512) &&
+             isStringInRange(data.platform, 0, 40) &&
+             isOptionalString(data, 'label', 100) &&
+             data.updatedAt is number;
+    }
+
+    function isValidEventAction(data) {
+      return hasOnlyAllowedFields(data, [
+               'eventId', 'action', 'snoozedUntil', 'snoozeCount', 'updatedAt'
+             ]) &&
+             hasRequiredFields(data, ['eventId', 'snoozeCount', 'updatedAt']) &&
+             isStringInRange(data.eventId, 1, 300) &&
+             (!('action' in data) ||
+              data.action == null ||
+              (data.action is string && data.action in ['joined', 'already-in', 'skipped'])) &&
+             isOptionalNullableNumber(data, 'snoozedUntil') &&
+             isNumberInRange(data.snoozeCount, 0, 100) &&
+             data.updatedAt is number;
+    }
+
+    function isValidUpcomingMeeting(data) {
+      return hasOnlyAllowedFields(data, [
+               'eventId', 'title', 'startMs', 'endMs', 'meetingUrl', 'calendarName',
+               'importanceScore', 'importanceTier', 'missRiskLevel',
+               'effectiveHeadsUpMin', 'effectiveTakeoverMin', 'muted',
+               'headsUpSent', 'takeoverSent', 'updatedAt'
+             ]) &&
+             hasRequiredFields(data, [
+               'eventId', 'title', 'startMs', 'endMs', 'importanceScore',
+               'importanceTier', 'missRiskLevel', 'effectiveHeadsUpMin',
+               'effectiveTakeoverMin', 'muted', 'updatedAt'
+             ]) &&
+             isStringInRange(data.eventId, 1, 300) &&
+             isStringInRange(data.title, 0, 240) &&
+             data.startMs is number &&
+             data.endMs is number &&
+             isOptionalNullableString(data, 'meetingUrl', 2048) &&
+             isOptionalNullableString(data, 'calendarName', 120) &&
+             isNumberInRange(data.importanceScore, 0, 100) &&
+             data.importanceTier is string &&
+             data.importanceTier in ['vip', 'high', 'normal', 'low'] &&
+             data.missRiskLevel is string &&
+             data.missRiskLevel in ['high', 'medium', 'low'] &&
+             isNumberInRange(data.effectiveHeadsUpMin, 0, 60) &&
+             isNumberInRange(data.effectiveTakeoverMin, 0, 60) &&
+             data.muted is bool &&
+             isOptionalBool(data, 'headsUpSent') &&
+             isOptionalBool(data, 'takeoverSent') &&
+             data.updatedAt is number;
+    }
+
+    function isValidPushRequest(data) {
+      return hasOnlyAllowedFields(data, [
+               'status', 'kind', 'title', 'body', 'url', 'stage', 'privacyMode', 'createdAt'
+             ]) &&
+             hasRequiredFields(data, [
+               'status', 'kind', 'title', 'body', 'privacyMode', 'createdAt'
+             ]) &&
+             data.status == 'pending' &&
+             data.kind is string &&
+             data.kind in ['test', 'alert', 'briefing'] &&
+             isStringInRange(data.title, 1, 160) &&
+             isStringInRange(data.body, 0, 600) &&
+             isOptionalNullableString(data, 'url', 2048) &&
+             (!('stage' in data) ||
+              (data.stage is string &&
+               data.stage in ['heads-up', 'takeover', 'briefing', 'test'])) &&
+             data.privacyMode is bool &&
+             data.createdAt is number;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{uid} {
+      allow read, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid) && isValidUserProfile(request.resource.data);
+
+      match /devices/{deviceId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid) && isValidDevice(request.resource.data);
+      }
+
+      match /eventActions/{actionKey} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid) && isValidEventAction(request.resource.data);
+      }
+
+      match /upcomingMeetings/{meetingKey} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid) && isValidUpcomingMeeting(request.resource.data);
+      }
+
+      match /pushRequests/{reqId} {
+        allow read, delete: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidPushRequest(request.resource.data);
+        // Only Cloud Functions Admin SDK updates status, sentCount, processedAt
+        allow update: if false;
+      }
+    }
+
+    // Default deny at root
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

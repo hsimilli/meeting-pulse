@@ -27,7 +27,7 @@ export default defineConfig({
   root: path.resolve(__dirname, 'src/mobile'),
   publicDir: path.resolve(__dirname, 'public-mobile'),
   plugins: [react(), emitVersionJsonPlugin()],
-  base: '/meeting-pulse/',
+  base: '/',
   define: {
     __MOBILE_APP_VERSION__: JSON.stringify(appVersion),
     __MOBILE_BUILD_ID__: JSON.stringify(buildId)

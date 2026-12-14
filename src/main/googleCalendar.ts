@@ -158,7 +158,7 @@ export async function authenticateWithGoogleOAuth(
         authUrl.searchParams.set('response_type', 'code');
         authUrl.searchParams.set(
           'scope',
-          'https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/userinfo.email'
+          'openid https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/userinfo.email'
         );
         authUrl.searchParams.set('code_challenge', codeChallenge);
         authUrl.searchParams.set('code_challenge_method', 'S256');
@@ -218,6 +218,7 @@ export async function authenticateWithGoogleOAuth(
   const tokenJson = (await tokenResp.json()) as {
     access_token: string;
     refresh_token?: string;
+    id_token?: string;
     expires_in: number;
     scope?: string;
   };
@@ -225,6 +226,7 @@ export async function authenticateWithGoogleOAuth(
   const tokens: OAuthTokens = {
     accessToken: tokenJson.access_token,
     refreshToken: tokenJson.refresh_token,
+    idToken: tokenJson.id_token,
     expiresAt: Date.now() + tokenJson.expires_in * 1000,
     scope: tokenJson.scope
   };
@@ -272,6 +274,7 @@ export async function refreshGoogleAccessToken(
 
   const json = (await resp.json()) as {
     access_token: string;
+    id_token?: string;
     expires_in: number;
     scope?: string;
   };
@@ -279,6 +282,7 @@ export async function refreshGoogleAccessToken(
   return {
     accessToken: json.access_token,
     refreshToken: tokens.refreshToken,
+    idToken: json.id_token ?? tokens.idToken,
     expiresAt: Date.now() + json.expires_in * 1000,
     scope: json.scope ?? tokens.scope
   };

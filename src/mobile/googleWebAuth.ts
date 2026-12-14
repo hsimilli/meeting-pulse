@@ -11,6 +11,9 @@ export interface MobileTokenResult {
 
 export function getCanonicalRedirectUri(): string {
   const { origin, pathname } = window.location;
+  if (pathname === '/' || pathname === '/index.html') {
+    return `${origin}/`;
+  }
   if (pathname === '/meeting-pulse' || pathname === '/meeting-pulse/index.html') {
     return `${origin}/meeting-pulse/`;
   }

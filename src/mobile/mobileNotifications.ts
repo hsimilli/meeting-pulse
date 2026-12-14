@@ -82,62 +82,6 @@ export async function showMobileSystemNotification(params: {
   }
 }
 
-export async function sendMobileNtfyNotification(params: {
-  serverUrl: string;
-  topic: string;
-  title: string;
-  body: string;
-  url?: string;
-  urgent?: boolean;
-  privacyMode?: boolean;
-}): Promise<{ ok: boolean; error?: string }> {
-  const topic = params.topic.trim();
-  if (!topic) return { ok: false, error: 'ntfy topic is empty.' };
-
-  const base =
-    sanitizeExternalUrl(params.serverUrl)?.replace(/\/+$/, '') || 'https://ntfy.sh';
-  const endpoint = `${base}/${encodeURIComponent(topic)}`;
-  const mobileUrl = `${window.location.origin}${window.location.pathname}`;
-  const safeJoinUrl = sanitizeExternalUrl(params.url);
-  const isPrivate = Boolean(params.privacyMode);
-
-  const effectiveTitle = isPrivate
-    ? params.urgent
-      ? 'STARTING NOW: Upcoming meeting'
-      : 'Starting soon: Upcoming meeting'
-    : params.title;
-  const effectiveBody = isPrivate
-    ? 'Privacy mode enabled: open MeetingPulse for meeting details and join link.'
-    : params.body;
-  const clickUrl = (!isPrivate && safeJoinUrl) || mobileUrl;
-
-  const actions: string[] = [];
-  if (!isPrivate && safeJoinUrl) {
-    actions.push(`view, Join Meeting, ${safeJoinUrl}, clear=true`);
-  }
-  actions.push(`view, Open MeetingPulse, ${mobileUrl}`);
-
-  try {
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        Title: effectiveTitle.slice(0, 120),
-        Priority: params.urgent ? '5' : '4',
-        Tags: params.urgent ? 'rotating_light,calendar' : 'alarm_clock,calendar',
-        Click: clickUrl,
-        Actions: actions.join('; ')
-      },
-      body: effectiveBody
-    });
-    if (!resp.ok) {
-      return { ok: false, error: `ntfy returned ${resp.status}` };
-    }
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
-}
-
 export async function checkForMobileRemoteUpdate(
   currentBuildId: string
 ): Promise<MobileRemoteUpdateCheck> {

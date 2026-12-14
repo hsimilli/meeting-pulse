@@ -3,6 +3,7 @@ import {
   Bell,
   BellOff,
   CheckCircle2,
+  Cloud,
   Download,
   Lock,
   QrCode,
@@ -19,7 +20,6 @@ import {
   applyMobileRemoteUpdate,
   MobileNotificationPermission,
   requestMobileNotificationPermission,
-  sendMobileNtfyNotification,
   showMobileSystemNotification
 } from './mobileNotifications';
 import { mergeMobileSyncPayload, MobilePersistedState } from './mobileStore';
@@ -48,6 +48,12 @@ interface Props {
   nextMeeting: EnrichedMeeting | null;
   meetings: EnrichedMeeting[];
   onTestTakeover: (meeting: EnrichedMeeting) => void;
+  firebaseUserEmail: string | null;
+  fcmStatusMsg: string | null;
+  onFirebaseSignIn: () => Promise<void>;
+  onFirebaseSignOut: () => Promise<void>;
+  onRegisterFcm: () => Promise<void>;
+  onSendCloudPushTest: () => Promise<{ ok: boolean; error?: string }>;
 }
 
 export function MobileSettingsTab({
@@ -65,10 +71,16 @@ export function MobileSettingsTab({
   syncing,
   nextMeeting,
   meetings,
-  onTestTakeover
+  onTestTakeover,
+  firebaseUserEmail,
+  fcmStatusMsg,
+  onFirebaseSignIn,
+  onFirebaseSignOut,
+  onRegisterFcm,
+  onSendCloudPushTest
 }: Props) {
   const [swStatus, setSwStatus] = useState<'checking' | 'active' | 'waiting' | 'unsupported'>('checking');
-  const [ntfyTestMsg, setNtfyTestMsg] = useState<string | null>(null);
+  const [pushTestMsg, setPushTestMsg] = useState<string | null>(null);
   const [syncLinkInput, setSyncLinkInput] = useState('');
   const [syncImportMsg, setSyncImportMsg] = useState<string | null>(null);
   const [confirmResetLearning, setConfirmResetLearning] = useState(false);
@@ -108,7 +120,7 @@ export function MobileSettingsTab({
     onUpdateState((prev) => mergeMobileSyncPayload(prev, decoded));
     setSyncLinkInput('');
     setSyncImportMsg(
-      `Imported ${decoded.vipSeries.length} VIP, ${decoded.mutedSeries.length} muted rules, and ntfy settings.`
+      `Imported ${decoded.vipSeries.length} VIP, ${decoded.mutedSeries.length} muted rules, and push preferences.`
     );
   };
 
@@ -402,8 +414,8 @@ export function MobileSettingsTab({
                 url: nextMeeting?.meetingLink?.url,
                 urgent: true
               });
-              if (!res.ok && res.error) setNtfyTestMsg(res.error);
-              else setNtfyTestMsg('Notification dispatched!');
+              if (!res.ok && res.error) setPushTestMsg(res.error);
+              else setPushTestMsg('Notification dispatched!');
             }}
           >
             <Bell size={13} />
@@ -429,7 +441,7 @@ export function MobileSettingsTab({
         </div>
       </div>
 
-      {/* 3. Background Push via ntfy & Desktop Sync Import */}
+      {/* 3. Firebase Cloud Sync & Background Push (FCM) */}
       <div className="m-card">
         <div
           style={{
@@ -439,23 +451,51 @@ export function MobileSettingsTab({
             marginBottom: 6
           }}
         >
-          <h3 style={{ fontSize: 15, fontWeight: 700 }}>Background Push (ntfy) &amp; Desktop Sync</h3>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Cloud size={16} color="#93c5fd" />
+            <h3 style={{ fontSize: 15, fontWeight: 700 }}>Cloud Sync &amp; Background Push (FCM)</h3>
+          </div>
           <button
-            className={`m-switch ${state.ntfyEnabled ? 'on' : ''}`}
-            onClick={() => onUpdateState((prev) => ({ ...prev, ntfyEnabled: !prev.ntfyEnabled }))}
+            className={`m-switch ${state.pushEnabled ? 'on' : ''}`}
+            onClick={() => onUpdateState((prev) => ({ ...prev, pushEnabled: !prev.pushEnabled }))}
           />
         </div>
         <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>
-          Pair your desktop <code>mp-...</code> topic for lock-screen alerts even while Chrome/Safari is closed.
+          Sign in with Firebase Cloud Sync to sync VIP/mute rules and dismissed meetings in real time and receive Web Push (FCM) notifications when the app is in the background.
         </p>
 
-        <input
-          className="m-input"
-          style={{ marginBottom: 8 }}
-          value={state.ntfyTopic}
-          onChange={(e) => onUpdateState((prev) => ({ ...prev, ntfyTopic: e.target.value.trim() }))}
-          placeholder="mp-your-private-topic"
-        />
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 8,
+            padding: '10px 12px',
+            borderRadius: 10,
+            background: firebaseUserEmail ? 'rgba(16, 185, 129, 0.12)' : 'rgba(59, 130, 246, 0.1)',
+            border: `1px solid ${firebaseUserEmail ? 'rgba(16, 185, 129, 0.3)' : 'rgba(59, 130, 246, 0.25)'}`,
+            marginBottom: 10,
+            flexWrap: 'wrap'
+          }}
+        >
+          <div style={{ minWidth: 0, flex: '1 1 170px' }}>
+            <div style={{ fontSize: 12.5, fontWeight: 700, overflowWrap: 'anywhere' }}>
+              {firebaseUserEmail ? `Cloud Sync: ${firebaseUserEmail}` : 'Not signed in to Cloud Sync'}
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+              {state.fcmToken ? 'FCM device token registered' : fcmStatusMsg || 'Tap Register Device after enabling notifications'}
+            </div>
+          </div>
+          {firebaseUserEmail ? (
+            <button className="m-btn m-btn-ghost m-btn-sm" onClick={() => void onFirebaseSignOut()}>
+              Sign out
+            </button>
+          ) : (
+            <button className="m-btn m-btn-primary m-btn-sm" onClick={() => void onFirebaseSignIn()}>
+              Sign in with Google
+            </button>
+          )}
+        </div>
 
         <div
           style={{
@@ -474,51 +514,37 @@ export function MobileSettingsTab({
               Privacy Mode (Hide Titles &amp; Links)
             </div>
             <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-              Sends generic &ldquo;Upcoming meeting&rdquo; pushes to ntfy
+              Sends generic &ldquo;Upcoming meeting&rdquo; alerts via FCM Web Push
             </div>
           </div>
           <button
-            className={`m-switch ${state.ntfyPrivacyMode ? 'on' : ''}`}
+            className={`m-switch ${state.pushPrivacyMode ? 'on' : ''}`}
             onClick={() =>
-              onUpdateState((prev) => ({ ...prev, ntfyPrivacyMode: !prev.ntfyPrivacyMode }))
+              onUpdateState((prev) => ({ ...prev, pushPrivacyMode: !prev.pushPrivacyMode }))
             }
           />
         </div>
 
-        <details style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>
-          <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Custom ntfy Server URL</summary>
-          <input
-            className="m-input"
-            style={{ marginTop: 8 }}
-            value={state.ntfyServerUrl}
-            onChange={(e) =>
-              onUpdateState((prev) => ({ ...prev, ntfyServerUrl: e.target.value.trim() || 'https://ntfy.sh' }))
-            }
-            placeholder="https://ntfy.sh"
-          />
-        </details>
-
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 14 }}>
           <button
             className="m-btn m-btn-secondary m-btn-sm"
-            disabled={!state.ntfyTopic.trim()}
+            disabled={!firebaseUserEmail}
+            onClick={() => void onRegisterFcm()}
+          >
+            Register Device for FCM
+          </button>
+          <button
+            className="m-btn m-btn-secondary m-btn-sm"
+            disabled={!firebaseUserEmail}
             onClick={async () => {
-              setNtfyTestMsg('Sending test ntfy push...');
-              const res = await sendMobileNtfyNotification({
-                serverUrl: state.ntfyServerUrl,
-                topic: state.ntfyTopic,
-                title: 'MeetingPulse Mobile Push Test',
-                body: 'Push notifications are working on your phone!',
-                url: nextMeeting?.meetingLink?.url,
-                urgent: true,
-                privacyMode: state.ntfyPrivacyMode
-              });
-              setNtfyTestMsg(res.ok ? 'Push sent via ntfy!' : `Error: ${res.error}`);
+              setPushTestMsg('Sending test FCM cloud push...');
+              const res = await onSendCloudPushTest();
+              setPushTestMsg(res.ok ? 'Cloud push queued via Firebase!' : `Error: ${res.error}`);
             }}
           >
-            Send Test ntfy Push
+            Send Test Cloud Push
           </button>
-          {ntfyTestMsg && <span style={{ fontSize: 12, color: '#93c5fd' }}>{ntfyTestMsg}</span>}
+          {pushTestMsg && <span style={{ fontSize: 12, color: '#93c5fd' }}>{pushTestMsg}</span>}
         </div>
 
         <div style={{ paddingTop: 12, borderTop: '1px solid var(--border)' }}>

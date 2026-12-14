@@ -30,7 +30,7 @@ function base64UrlToUtf8(token: string): string {
 
 /**
  * Builds a strictly non-secret configuration payload for Desktop -> Mobile sync.
- * Intentionally excludes Google OAuth client secrets, access/refresh tokens, and ntfy auth tokens.
+ * Intentionally excludes Google OAuth client secrets and access/refresh tokens.
  */
 export function buildMobileSyncPayload(
   settings: AppSettings,
@@ -60,9 +60,6 @@ export function buildMobileSyncPayload(
     takeoverMinutes: Math.min(10, Math.max(0, Math.round(settings.takeoverMinutes ?? 1))),
     mobilePush: {
       enabled: Boolean(settings.mobilePush.enabled),
-      serverUrl: sanitizeExternalUrl(settings.mobilePush.serverUrl)?.replace(/\/+$/, '') || 'https://ntfy.sh',
-      topic: settings.mobilePush.topic.trim().slice(0, 128),
-      authToken: '',
       mode: VALID_PUSH_MODES.has(settings.mobilePush.mode)
         ? settings.mobilePush.mode
         : 'away-or-high-risk',
@@ -112,8 +109,6 @@ export function decodeMobileSyncPayload(raw: string): MobileSyncPayload | null {
     }
 
     const push = parsed.mobilePush;
-    const safeServerUrl = sanitizeExternalUrl(push.serverUrl)?.replace(/\/+$/, '') || 'https://ntfy.sh';
-    const topic = typeof push.topic === 'string' ? push.topic.trim().slice(0, 128) : '';
     const mode: MobilePushMode = VALID_PUSH_MODES.has(push.mode) ? push.mode : 'away-or-high-risk';
     const awayThreshold = Number(push.awayThresholdSeconds ?? 45);
 
@@ -150,9 +145,6 @@ export function decodeMobileSyncPayload(raw: string): MobileSyncPayload | null {
       takeoverMinutes: Math.min(10, Math.max(0, Math.round(takeoverMinutes))),
       mobilePush: {
         enabled: Boolean(push.enabled),
-        serverUrl: safeServerUrl,
-        topic,
-        authToken: '',
         mode,
         sendBriefings: Boolean(push.sendBriefings),
         awayThresholdSeconds: Number.isFinite(awayThreshold)
@@ -170,6 +162,6 @@ export function decodeMobileSyncPayload(raw: string): MobileSyncPayload | null {
 }
 
 export function buildMobileSyncUrl(baseMobileUrl: string, payload: MobileSyncPayload): string {
-  const safeBase = (sanitizeExternalUrl(baseMobileUrl) ?? 'https://hsimilli.github.io/meeting-pulse/').split('#')[0];
+  const safeBase = (sanitizeExternalUrl(baseMobileUrl) ?? 'https://meeting-pulse-app.web.app/').split('#')[0];
   return `${safeBase}#sync=${encodeMobileSyncPayload(payload)}`;
 }

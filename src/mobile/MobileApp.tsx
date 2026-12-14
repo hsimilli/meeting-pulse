@@ -1,3 +1,4 @@
+import { User } from 'firebase/auth';
 import {
   Bell,
   BellOff,
@@ -69,9 +70,22 @@ import {
   getNotificationPermissionState,
   MobileNotificationPermission,
   requestMobileNotificationPermission,
-  sendMobileNtfyNotification,
   showMobileSystemNotification
 } from './mobileNotifications';
+import {
+  createCloudPushRequest,
+  deleteCloudEventAction,
+  registerDeviceFcmToken,
+  signInFirebaseWithGoogle,
+  signOutFirebase,
+  subscribeCloudEventActions,
+  subscribeCloudUserDoc,
+  subscribeFirebaseAuth,
+  subscribeForegroundFcm,
+  syncCloudUpcomingMeetings,
+  writeCloudEventAction,
+  writeCloudUserDoc
+} from './firebaseClient';
 
 type MobileTab = 'today' | 'briefing' | 'insights' | 'accounts' | 'settings';
 
@@ -126,6 +140,10 @@ export function MobileApp() {
     checking?: boolean;
   }>({ available: false });
   const [testTakeoverMeeting, setTestTakeoverMeeting] = useState<EnrichedMeeting | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [fcmStatusMsg, setFcmStatusMsg] = useState<string | null>(null);
+  const applyingCloudRef = useRef(false);
+  const lastCloudSyncHashRef = useRef('');
   const stateRef = useRef<MobilePersistedState>(state);
   const syncInFlightRef = useRef(false);
   const syncPendingRef = useRef(false);
@@ -430,14 +448,11 @@ export function MobileApp() {
       pausedUntil: state.pausedUntil,
       onboardingDismissed: true,
       mobilePush: {
-        enabled: state.ntfyEnabled,
-        serverUrl: state.ntfyServerUrl,
-        topic: state.ntfyTopic,
-        authToken: '',
+        enabled: state.pushEnabled,
         mode: 'away-or-high-risk',
         sendBriefings: true,
         awayThresholdSeconds: 45,
-        privacyMode: state.ntfyPrivacyMode
+        privacyMode: state.pushPrivacyMode
       }
     }),
     [state]
@@ -487,6 +502,134 @@ export function MobileApp() {
     () => buildBriefingPayload(new Date(nowMs).getHours() < 12 ? 'morning' : 'afternoon', meetings, nowMs),
     [meetings, nowMs]
   );
+
+  // Firebase Auth, Firestore live sync & Foreground FCM notifications
+  useEffect(() => {
+    const unsubAuth = subscribeFirebaseAuth((u) => {
+      setFirebaseUser(u);
+    });
+    const unsubFcm = subscribeForegroundFcm((msg) => {
+      if (stateRef.current.notificationsEnabled) {
+        void showMobileSystemNotification({
+          title: msg.title,
+          body: msg.body,
+          url: msg.url,
+          tag: 'meetingpulse-fcm-fg',
+          urgent: msg.urgent
+        });
+      }
+    });
+    return () => {
+      unsubAuth();
+      unsubFcm();
+    };
+  }, []);
+
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) return;
+
+    if (notifPermission === 'granted' && stateRef.current.pushEnabled) {
+      void registerDeviceFcmToken(uid).then((res) => {
+        if (res.ok && res.token) {
+          setFcmStatusMsg('FCM device token registered');
+          updateState((prev) => ({ ...prev, fcmToken: res.token || prev.fcmToken }));
+        } else if (res.error) {
+          setFcmStatusMsg(res.error);
+        }
+      });
+    }
+
+    const unsubDoc = subscribeCloudUserDoc(uid, (profile) => {
+      if (!profile) return;
+      applyingCloudRef.current = true;
+      updateState((prev) => {
+        const headsUpMinutes =
+          typeof profile.headsUpMinutes === 'number'
+            ? Math.min(10, Math.max(1, Math.round(profile.headsUpMinutes)))
+            : prev.headsUpMinutes;
+        const rawTakeover =
+          typeof profile.takeoverMinutes === 'number'
+            ? Math.min(5, Math.max(0, Math.round(profile.takeoverMinutes)))
+            : prev.takeoverMinutes;
+        const takeoverMinutes =
+          headsUpMinutes > 0 ? Math.min(rawTakeover, headsUpMinutes - 1) : 0;
+
+        const nextLearningByMode = { ...prev.learningByMode };
+        if (profile.vipSeries || profile.mutedSeries || profile.vipAttendees) {
+          nextLearningByMode[prev.mode] = mergeMobileSyncPayload(prev, {
+            v: 1,
+            headsUpMinutes,
+            takeoverMinutes,
+            mobilePush: {
+              enabled: profile.pushEnabled ?? prev.pushEnabled,
+              mode: profile.pushMode ?? 'away-or-high-risk',
+              sendBriefings: profile.pushSendBriefings ?? true,
+              awayThresholdSeconds: profile.pushAwayThresholdSeconds ?? 45,
+              privacyMode: profile.pushPrivacyMode ?? prev.pushPrivacyMode
+            },
+            vipSeries: profile.vipSeries ?? [],
+            mutedSeries: profile.mutedSeries ?? [],
+            vipAttendees: profile.vipAttendees ?? []
+          }).learningByMode[prev.mode];
+        }
+
+        return {
+          ...prev,
+          headsUpMinutes,
+          takeoverMinutes,
+          adaptiveEscalation:
+            typeof profile.adaptiveEscalation === 'boolean'
+              ? profile.adaptiveEscalation
+              : prev.adaptiveEscalation,
+          pushEnabled:
+            typeof profile.pushEnabled === 'boolean' ? profile.pushEnabled : prev.pushEnabled,
+          pushPrivacyMode:
+            typeof profile.pushPrivacyMode === 'boolean'
+              ? profile.pushPrivacyMode
+              : prev.pushPrivacyMode,
+          pausedUntil:
+            profile.pausedUntil !== undefined ? profile.pausedUntil : prev.pausedUntil,
+          learningByMode: nextLearningByMode
+        };
+      });
+      setTimeout(() => {
+        applyingCloudRef.current = false;
+      }, 250);
+    });
+
+    const unsubActions = subscribeCloudEventActions(uid, (remoteActions) => {
+      updateState((prev) => {
+        const merged = { ...prev.eventActions };
+        let changed = false;
+        for (const [id, remote] of Object.entries(remoteActions)) {
+          const local = merged[id];
+          if (!local || (remote.updatedAt ?? 0) > (local.updatedAt ?? 0)) {
+            merged[id] = remote;
+            changed = true;
+          }
+        }
+        return changed ? { ...prev, eventActions: merged } : prev;
+      });
+    });
+
+    return () => {
+      unsubDoc();
+      unsubActions();
+    };
+  }, [firebaseUser?.uid, notifPermission, updateState]);
+
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid || state.mode !== 'google' || meetings.length === 0) return;
+    const summaryHash = meetings
+      .slice(0, 15)
+      .map((m) => `${m.id}:${m.startIso}:${m.importance.pinned || ''}`)
+      .join('|');
+    if (summaryHash === lastCloudSyncHashRef.current) return;
+    lastCloudSyncHashRef.current = summaryHash;
+    void syncCloudUpcomingMeetings(uid, meetings).catch(() => {});
+  }, [firebaseUser?.uid, state.mode, meetings]);
 
   const isPaused = Boolean(state.pausedUntil && state.pausedUntil > nowMs);
 
@@ -551,15 +694,14 @@ export function MobileApp() {
           urgent
         });
       }
-      if (state.ntfyEnabled && state.ntfyTopic.trim()) {
-        void sendMobileNtfyNotification({
-          serverUrl: state.ntfyServerUrl,
-          topic: state.ntfyTopic,
+      if (firebaseUser?.uid && state.pushEnabled) {
+        void createCloudPushRequest(firebaseUser.uid, {
+          kind: 'alert',
           title,
           body,
           url: joinUrl,
-          urgent,
-          privacyMode: state.ntfyPrivacyMode
+          stage: imminentAlert.stage,
+          privacyMode: state.pushPrivacyMode
         });
       }
     }
@@ -567,10 +709,9 @@ export function MobileApp() {
     imminentAlert,
     state.soundEnabled,
     state.notificationsEnabled,
-    state.ntfyEnabled,
-    state.ntfyServerUrl,
-    state.ntfyTopic,
-    state.ntfyPrivacyMode
+    state.pushEnabled,
+    state.pushPrivacyMode,
+    firebaseUser?.uid
   ]);
 
   const handleAction = (meeting: EnrichedMeeting, action: 'joined' | 'skipped') => {
@@ -578,6 +719,7 @@ export function MobileApp() {
       const safeUrl = sanitizeExternalUrl(meeting.meetingLink?.url || meeting.htmlLink);
       if (safeUrl) window.open(safeUrl, '_blank', 'noopener,noreferrer');
     }
+    const uid = firebaseUser?.uid;
     updateState((prev) => {
       const alreadyRecorded = prev.eventActions[meeting.id]?.action === action;
       const currentLearning = prev.learningByMode[prev.mode];
@@ -591,9 +733,13 @@ export function MobileApp() {
             meeting.missRisk.score,
             Date.now()
           );
+      const nextActions = applyMobileAction(prev.eventActions, meeting.id, action);
+      if (uid && nextActions[meeting.id]) {
+        void writeCloudEventAction(uid, meeting.id, nextActions[meeting.id]).catch(() => {});
+      }
       return {
         ...prev,
-        eventActions: applyMobileAction(prev.eventActions, meeting.id, action),
+        eventActions: nextActions,
         learningByMode: {
           ...prev.learningByMode,
           [prev.mode]: nextLearning
@@ -603,13 +749,24 @@ export function MobileApp() {
   };
 
   const handleSnooze = (meeting: EnrichedMeeting, minutes = 1) => {
-    updateState((prev) => ({
-      ...prev,
-      eventActions: snoozeMobileAction(prev.eventActions, meeting.id, minutes)
-    }));
+    const uid = firebaseUser?.uid;
+    updateState((prev) => {
+      const nextActions = snoozeMobileAction(prev.eventActions, meeting.id, minutes);
+      if (uid && nextActions[meeting.id]) {
+        void writeCloudEventAction(uid, meeting.id, nextActions[meeting.id]).catch(() => {});
+      }
+      return {
+        ...prev,
+        eventActions: nextActions
+      };
+    });
   };
 
   const handleUndoAction = (meeting: EnrichedMeeting) => {
+    const uid = firebaseUser?.uid;
+    if (uid) {
+      void deleteCloudEventAction(uid, meeting.id).catch(() => {});
+    }
     updateState((prev) => ({
       ...prev,
       eventActions: clearMobileAction(prev.eventActions, meeting.id)
@@ -618,6 +775,7 @@ export function MobileApp() {
 
   const handlePin = (meeting: EnrichedMeeting, target: 'vip' | 'muted') => {
     const nextPin = meeting.importance.pinned === target ? null : target;
+    const uid = firebaseUser?.uid;
     updateState((prev) => {
       const nextLearning = togglePin(
         prev.learningByMode[prev.mode],
@@ -626,6 +784,23 @@ export function MobileApp() {
         meeting.title,
         nextPin
       );
+      if (uid) {
+        const vipSeries = Object.values(nextLearning.series)
+          .filter((s) => s.pin === 'vip')
+          .map((s) => ({ key: s.key, label: s.label }));
+        const mutedSeries = Object.values(nextLearning.series)
+          .filter((s) => s.pin === 'muted')
+          .map((s) => ({ key: s.key, label: s.label }));
+        const vipAttendees = Object.values(nextLearning.attendees)
+          .filter((a) => a.pin === 'vip')
+          .map((a) => ({ email: a.email, displayName: a.displayName }));
+        void writeCloudUserDoc(uid, {
+          vipSeries,
+          mutedSeries,
+          vipAttendees,
+          updatedAt: Date.now()
+        }).catch(() => {});
+      }
       return {
         ...prev,
         learningByMode: {
@@ -1419,12 +1594,77 @@ export function MobileApp() {
             updateAvailable={updateAvailable}
             onRunRemoteUpdateCheck={runRemoteUpdateCheck}
             onInstallClick={handleInstallClick}
-            onUpdateState={updateState}
+            onUpdateState={(updater) => {
+              const uid = firebaseUser?.uid;
+              updateState((prev) => {
+                const next = updater(prev);
+                if (uid && !applyingCloudRef.current) {
+                  void writeCloudUserDoc(uid, {
+                    headsUpMinutes: next.headsUpMinutes,
+                    takeoverMinutes: next.takeoverMinutes,
+                    adaptiveEscalation: next.adaptiveEscalation,
+                    pushEnabled: next.pushEnabled,
+                    pushPrivacyMode: next.pushPrivacyMode,
+                    pausedUntil: next.pausedUntil,
+                    updatedAt: Date.now()
+                  }).catch(() => {});
+                }
+                return next;
+              });
+            }}
             onSyncNow={() => syncNow()}
             syncing={syncing}
             nextMeeting={nextMeeting}
             meetings={meetings}
             onTestTakeover={(target) => setTestTakeoverMeeting(target)}
+            firebaseUserEmail={firebaseUser?.email ?? null}
+            fcmStatusMsg={fcmStatusMsg}
+            onFirebaseSignIn={async () => {
+              try {
+                const user = await signInFirebaseWithGoogle();
+                setFirebaseUser(user);
+                setFcmStatusMsg(`Signed in as ${user.email || 'Google user'}`);
+              } catch (err) {
+                setFcmStatusMsg(err instanceof Error ? err.message : String(err));
+              }
+            }}
+            onFirebaseSignOut={async () => {
+              await signOutFirebase();
+              setFirebaseUser(null);
+              setFcmStatusMsg('Signed out of Cloud Sync');
+            }}
+            onRegisterFcm={async () => {
+              if (!firebaseUser?.uid) return;
+              const perm =
+                notifPermission === 'granted'
+                  ? 'granted'
+                  : await requestMobileNotificationPermission();
+              setNotifPermission(perm);
+              if (perm !== 'granted') {
+                setFcmStatusMsg('Please allow browser notifications first.');
+                return;
+              }
+              const res = await registerDeviceFcmToken(firebaseUser.uid);
+              if (res.ok && res.token) {
+                updateState((prev) => ({ ...prev, fcmToken: res.token || prev.fcmToken, pushEnabled: true }));
+                setFcmStatusMsg('FCM device token saved to Firestore!');
+              } else {
+                setFcmStatusMsg(res.error || 'Could not register FCM token.');
+              }
+            }}
+            onSendCloudPushTest={async () => {
+              if (!firebaseUser?.uid) {
+                return { ok: false, error: 'Sign in with Cloud Sync first.' };
+              }
+              return createCloudPushRequest(firebaseUser.uid, {
+                kind: 'test',
+                title: 'MeetingPulse Cloud Push Test',
+                body: 'Firebase Cloud Messaging is working on your device!',
+                url: nextMeeting?.meetingLink?.url || window.location.origin,
+                stage: 'test',
+                privacyMode: state.pushPrivacyMode
+              });
+            }}
           />
         )}
       </main>

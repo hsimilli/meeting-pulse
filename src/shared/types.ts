@@ -136,13 +136,20 @@ export type MobilePushMode = 'always' | 'away-or-high-risk' | 'takeover-only';
 
 export interface MobilePushSettings {
   enabled: boolean;
-  serverUrl: string;
-  topic: string;
-  authToken: string;
   mode: MobilePushMode;
   sendBriefings: boolean;
   awayThresholdSeconds: number;
   privacyMode: boolean;
+}
+
+export interface CloudSyncStatus {
+  configured: boolean;
+  signedIn: boolean;
+  email: string | null;
+  uid: string | null;
+  registeredDevices: number;
+  lastSyncedAt: number | null;
+  error: string | null;
 }
 
 export interface MobileSyncPayload {
@@ -255,11 +262,13 @@ export interface AppSnapshot {
   briefing: BriefingPayload | null;
   updateState: UpdateState;
   mobileAppUrl: string;
+  cloudSync: CloudSyncStatus;
 }
 
 export interface OAuthTokens {
   accessToken: string;
   refreshToken?: string;
+  idToken?: string;
   expiresAt: number;
   scope?: string;
 }
@@ -301,7 +310,7 @@ export interface MeetingPulseAPI {
   installUpdate: () => Promise<void>;
   openReleasesPage: () => Promise<void>;
   sendTestMobilePush: () => Promise<{ ok: boolean; error?: string }>;
-  regenerateMobileTopic: () => Promise<string>;
+  syncCloudNow: () => Promise<void>;
 }
 
 declare global {

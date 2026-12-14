@@ -1,4 +1,4 @@
-import { Bell, Check, Copy, Lock, RefreshCw, Smartphone } from 'lucide-react';
+import { Bell, Check, Cloud, Copy, Lock, RefreshCw, Smartphone } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useEffect, useMemo, useState } from 'react';
 import { buildMobileSyncPayload, buildMobileSyncUrl } from '../../shared/mobileSync';
@@ -9,13 +9,13 @@ interface Props {
 }
 
 export function MobileCompanionTab({ snapshot }: Props) {
-  const { settings, learning, mobileAppUrl } = snapshot;
+  const { settings, learning, mobileAppUrl, cloudSync } = snapshot;
   const mobilePush = settings.mobilePush;
 
   const [mobileAppQr, setMobileAppQr] = useState<string>('');
-  const [ntfyQr, setNtfyQr] = useState<string>('');
   const [mobilePushMsg, setMobilePushMsg] = useState<string | null>(null);
   const [sendingTestPush, setSendingTestPush] = useState(false);
+  const [syncingCloud, setSyncingCloud] = useState(false);
   const [includeSyncInQr, setIncludeSyncInQr] = useState(true);
   const [copiedSync, setCopiedSync] = useState(false);
 
@@ -45,32 +45,13 @@ export function MobileCompanionTab({ snapshot }: Props) {
     };
   }, [displayedMobileUrl]);
 
-  useEffect(() => {
-    let active = true;
-    const rawHost = (mobilePush.serverUrl || 'https://ntfy.sh')
-      .trim()
-      .replace(/^https?:\/\//i, '')
-      .replace(/\/+$/, '');
-    const deepLink = `ntfy://${rawHost}/${encodeURIComponent(mobilePush.topic)}`;
-    void QRCode.toDataURL(deepLink, {
-      width: 170,
-      margin: 1,
-      color: { dark: '#0f172a', light: '#ffffff' }
-    }).then((url) => {
-      if (active) setNtfyQr(url);
-    });
-    return () => {
-      active = false;
-    };
-  }, [mobilePush.serverUrl, mobilePush.topic]);
-
   const handleCopySyncLink = async () => {
     try {
       await navigator.clipboard.writeText(displayedMobileUrl);
       setCopiedSync(true);
       setTimeout(() => setCopiedSync(false), 2000);
     } catch {
-      // Fallback ignored if clipboard permission unavailable
+      // Clipboard fallback ignored if denied
     }
   };
 
@@ -79,11 +60,11 @@ export function MobileCompanionTab({ snapshot }: Props) {
       <div className="card">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
           <Smartphone size={17} color="#93c5fd" />
-          <h3 style={{ fontSize: 15, fontWeight: 700 }}>Mobile Web App (iPhone &amp; Android)</h3>
+          <h3 style={{ fontSize: 15, fontWeight: 700 }}>Firebase Mobile Web App</h3>
         </div>
         <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 14 }}>
-          Open this URL on your phone and add it to your Home Screen for a live meeting countdown,
-          1-tap Join, and schedule overview anywhere.
+          Open this Firebase-hosted URL on your phone and install it to your Home Screen for
+          real-time cloud sync, 1-tap Join, and background push alerts anywhere.
         </p>
 
         <div
@@ -136,8 +117,8 @@ export function MobileCompanionTab({ snapshot }: Props) {
               Embed Pins &amp; Rules in QR Link
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-              Syncs {syncPayload.vipSeries.length} VIP, {syncPayload.mutedSeries.length} muted,{' '}
-              {settings.headsUpMinutes}m alert &amp; ntfy topic in URL fragment (no OAuth secrets)
+              Transfers {syncPayload.vipSeries.length} VIP, {syncPayload.mutedSeries.length} muted &amp;{' '}
+              {settings.headsUpMinutes}m alert settings locally (no OAuth secrets)
             </div>
           </div>
           <button
@@ -151,7 +132,7 @@ export function MobileCompanionTab({ snapshot }: Props) {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Bell size={17} color="#6ee7b7" />
-            <h3 style={{ fontSize: 15, fontWeight: 700 }}>Instant Phone Push Alerts (ntfy)</h3>
+            <h3 style={{ fontSize: 15, fontWeight: 700 }}>Firebase Cloud Sync &amp; Push (FCM)</h3>
           </div>
           <button
             className={`switch ${mobilePush.enabled ? 'on' : ''}`}
@@ -163,65 +144,56 @@ export function MobileCompanionTab({ snapshot }: Props) {
           />
         </div>
         <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 12 }}>
-          When your laptop detects you&apos;re away or a critical meeting is starting, it pushes an
-          instant notification with a 1-tap <strong>Join Meeting</strong> button to your phone via
-          the free open-source <strong>ntfy</strong> app (iOS &amp; Android).
+          Syncs settings, VIP/mute pins, and upcoming alerts via Cloud Firestore and delivers native
+          background push notifications directly to your phone through Firebase Cloud Messaging.
         </p>
 
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: 16,
-            padding: 14,
+            justifyContent: 'space-between',
+            gap: 12,
+            padding: 12,
             borderRadius: 12,
             background: 'var(--bg-base)',
             border: '1px solid var(--border)',
-            marginBottom: 14
+            marginBottom: 14,
+            flexWrap: 'wrap'
           }}
         >
-          {ntfyQr && (
-            <img
-              src={ntfyQr}
-              alt="ntfy Topic QR Code"
-              style={{ width: 128, height: 128, borderRadius: 8, flexShrink: 0 }}
-            />
-          )}
-          <div style={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-              1. Install <strong>ntfy</strong> on iOS App Store / Google Play
-              <br />
-              2. Tap <strong>+</strong> and scan this QR code (or enter topic):
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <code
-                style={{
-                  fontSize: 12,
-                  padding: '4px 8px',
-                  borderRadius: 6,
-                  background: 'var(--bg-elevated)',
-                  border: '1px solid var(--border)',
-                  color: '#f8fafc',
-                  flex: 1,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis'
-                }}
-              >
-                {mobilePush.topic}
-              </code>
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={() => void window.meetingPulse.regenerateMobileTopic()}
-                title="Generate a new 128-bit private topic"
-              >
-                <RefreshCw size={12} />
-              </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <Cloud size={18} color={cloudSync.signedIn ? '#6ee7b7' : '#94a3b8'} />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>
+                {cloudSync.signedIn ? `Paired: ${cloudSync.email}` : 'Not synced to Firebase yet'}
+              </div>
+              <div style={{ fontSize: 11.5, color: cloudSync.error ? '#fda4af' : 'var(--text-secondary)' }}>
+                {cloudSync.error
+                  ? cloudSync.error
+                  : cloudSync.signedIn
+                    ? `${cloudSync.registeredDevices} registered phone${cloudSync.registeredDevices === 1 ? '' : 's'}${cloudSync.lastSyncedAt ? ` · Last sync ${new Date(cloudSync.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`
+                    : 'Sign in with Google on Desktop & Phone with the same account to link them.'}
+              </div>
             </div>
           </div>
+
+          <button
+            className="btn btn-secondary btn-sm"
+            disabled={syncingCloud}
+            onClick={async () => {
+              setSyncingCloud(true);
+              await window.meetingPulse.syncCloudNow();
+              setSyncingCloud(false);
+            }}
+          >
+            <RefreshCw size={12} />
+            {syncingCloud ? 'Syncing...' : 'Sync Cloud'}
+          </button>
         </div>
 
         <div className="field-group">
-          <label className="field-label">When to Ping Your Phone</label>
+          <label className="field-label">When to Push to Your Phone</label>
           <select
             className="input"
             value={mobilePush.mode}
@@ -232,10 +204,10 @@ export function MobileCompanionTab({ snapshot }: Props) {
             }
           >
             <option value="away-or-high-risk">
-              When away from laptop, high miss-risk, VIP, or 1m takeover (Recommended)
+              When away from laptop, high miss-risk, VIP, or takeover (Recommended)
             </option>
             <option value="always">Always on every heads-up &amp; takeover</option>
-            <option value="takeover-only">Only at 1-minute takeover</option>
+            <option value="takeover-only">Only at takeover popup</option>
           </select>
         </div>
 
@@ -260,10 +232,10 @@ export function MobileCompanionTab({ snapshot }: Props) {
           <div>
             <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
               <Lock size={13} color="#93c5fd" />
-              Privacy Mode (Hide Titles &amp; Links in ntfy)
+              Privacy Mode (Hide Titles &amp; Links in Pushes)
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-              Sends generic &ldquo;Upcoming meeting&rdquo; pushes without exposing titles or join URLs to ntfy servers
+              Sends generic &ldquo;Upcoming meeting&rdquo; pushes without exposing titles or join URLs
             </div>
           </div>
           <button
@@ -276,62 +248,29 @@ export function MobileCompanionTab({ snapshot }: Props) {
           />
         </div>
 
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 12 }}>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 12, flexWrap: 'wrap' }}>
           <button
             className="btn btn-primary btn-sm"
             disabled={sendingTestPush}
             onClick={async () => {
               setSendingTestPush(true);
-              setMobilePushMsg('Sending test push to ntfy...');
+              setMobilePushMsg('Sending push via Firebase Cloud Messaging...');
               const res = await window.meetingPulse.sendTestMobilePush();
               setSendingTestPush(false);
               setMobilePushMsg(
-                res.ok ? 'Sent! Check your phone notification.' : `Push error: ${res.error}`
+                res.ok
+                  ? 'Push queued! Check your phone notification.'
+                  : `Push error: ${res.error}`
               );
             }}
           >
             <Bell size={13} />
-            {sendingTestPush ? 'Sending...' : 'Send Test Phone Alert'}
+            {sendingTestPush ? 'Sending...' : 'Send Test Phone Push'}
           </button>
           {mobilePushMsg && (
             <span style={{ fontSize: 12, color: '#93c5fd' }}>{mobilePushMsg}</span>
           )}
         </div>
-
-        <details style={{ marginTop: 14, fontSize: 12, color: 'var(--text-secondary)' }}>
-          <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
-            Custom ntfy Server / Auth Token (Optional)
-          </summary>
-          <div style={{ marginTop: 10 }}>
-            <div className="field-group">
-              <label className="field-label">ntfy Server URL (HTTPS)</label>
-              <input
-                className="input"
-                value={mobilePush.serverUrl}
-                onChange={(e) =>
-                  void window.meetingPulse.updateSettings({
-                    mobilePush: { ...mobilePush, serverUrl: e.target.value }
-                  })
-                }
-                placeholder="https://ntfy.sh"
-              />
-            </div>
-            <div className="field-group" style={{ marginBottom: 0 }}>
-              <label className="field-label">Access Token (if private server)</label>
-              <input
-                className="input"
-                type="password"
-                value={mobilePush.authToken}
-                onChange={(e) =>
-                  void window.meetingPulse.updateSettings({
-                    mobilePush: { ...mobilePush, authToken: e.target.value }
-                  })
-                }
-                placeholder="tk_..."
-              />
-            </div>
-          </div>
-        </details>
       </div>
     </div>
   );

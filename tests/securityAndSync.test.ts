@@ -91,7 +91,7 @@ describe('StateStore security and eventAction pruning', () => {
 });
 
 describe('Desktop-to-mobile configuration sync', () => {
-  it('round-trips VIP/mute pins and ntfy settings while stripping secret auth tokens', () => {
+  it('round-trips VIP/mute pins and push settings cleanly without leaking secrets', () => {
     const settings = {
       ...createDefaultSettings(),
       headsUpMinutes: 5,
@@ -99,8 +99,6 @@ describe('Desktop-to-mobile configuration sync', () => {
       mobilePush: {
         ...createDefaultMobilePushSettings(),
         enabled: true,
-        topic: 'mp-0123456789abcdef0123456789abcdef',
-        authToken: 'tk_super_secret_should_not_export',
         privacyMode: true
       }
     };
@@ -141,16 +139,15 @@ describe('Desktop-to-mobile configuration sync', () => {
       history: []
     });
 
-    expect(payload.mobilePush.authToken).toBe('');
-    const url = buildMobileSyncUrl('https://hsimilli.github.io/meeting-pulse/', payload);
+    const url = buildMobileSyncUrl('https://meeting-pulse-app.web.app/', payload);
     expect(url).toContain('#sync=');
 
     const decoded = decodeMobileSyncPayload(url);
     expect(decoded).not.toBeNull();
     expect(decoded?.headsUpMinutes).toBe(5);
     expect(decoded?.takeoverMinutes).toBe(2);
+    expect(decoded?.mobilePush.enabled).toBe(true);
     expect(decoded?.mobilePush.privacyMode).toBe(true);
-    expect(decoded?.mobilePush.authToken).toBe('');
     expect(decoded?.vipSeries).toEqual([{ key: 'series:vip-board', label: 'Board Sync' }]);
     expect(decoded?.mutedSeries).toEqual([{ key: 'series:noisy', label: 'Optional Coffee Chat' }]);
     expect(decoded?.vipAttendees).toEqual([{ email: 'ceo@company.com', displayName: 'CEO' }]);

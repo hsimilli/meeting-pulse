@@ -34,12 +34,13 @@ import {
   parseGoogleClientCredentialsJson,
   refreshGoogleAccessToken
 } from './googleCalendar';
+import { FirebaseDesktopBridge } from './firebaseBridge';
 import { recordMeetingOutcome, togglePin } from './learning';
 import {
+  buildFirebaseAlertPayload,
+  buildFirebaseBriefingPayload,
+  buildFirebaseTestPayload,
   DEFAULT_MOBILE_APP_URL,
-  sendMobileAlertPush,
-  sendMobileBriefingPush,
-  sendTestMobilePush,
   shouldSendMobilePush
 } from './mobilePush';
 import {
@@ -49,7 +50,7 @@ import {
 } from './oauthConfig';
 import { createTrayIconPng, TrayIconVariant } from './pngIcon';
 import { buildBriefingPayload, enrichEvents, evaluateSchedulerTick } from './scheduler';
-import { generateMobileTopic, StateStore } from './store';
+import { StateStore } from './store';
 import { AppUpdaterController } from './updater';
 import { WindowManager } from './windows';
 
@@ -89,6 +90,7 @@ let bundledOAuth: BundledOAuthConfig = { clientId: '', clientSecret: '' };
 let activeAuthAbortController: AbortController | null = null;
 const accountSyncErrors = new Map<string, string | null>();
 let updater: AppUpdaterController;
+let firebaseBridge: FirebaseDesktopBridge;
 let syncPending = false;
 let lastBroadcastDigest = '';
 let lastBroadcastAt = 0;
@@ -134,7 +136,18 @@ function getSnapshot(): AppSnapshot {
     activeAlert,
     briefing: activeBriefing,
     updateState: updater.getState(),
-    mobileAppUrl: DEFAULT_MOBILE_APP_URL
+    mobileAppUrl: DEFAULT_MOBILE_APP_URL,
+    cloudSync: firebaseBridge
+      ? firebaseBridge.getStatus()
+      : {
+          configured: false,
+          signedIn: false,
+          email: null,
+          uid: null,
+          registeredDevices: 0,
+          lastSyncedAt: null,
+          error: null
+        }
   };
 }
 
@@ -180,6 +193,12 @@ function computeSnapshotDigest(snap: AppSnapshot): string {
       snap.updateState.availableVersion ?? '',
       Math.round(snap.updateState.downloadPercent ?? 0),
       snap.updateState.message ?? ''
+    ],
+    cloudSync: [
+      snap.cloudSync.signedIn,
+      snap.cloudSync.registeredDevices,
+      snap.cloudSync.lastSyncedAt ?? 0,
+      snap.cloudSync.error ?? ''
     ]
   });
 }
@@ -331,6 +350,7 @@ async function syncCalendar(): Promise<void> {
   }
 
   runSchedulerTick();
+  void firebaseBridge.syncToCloud(enrichedMeetings, true);
   if (syncPending) {
     syncPending = false;
     void syncCalendar();
@@ -564,11 +584,13 @@ function runSchedulerTick(): void {
         activity
       )
     ) {
-      void sendMobileAlertPush(
-        persisted.settings.mobilePush,
-        activeAlert.stage,
-        activeAlert.meeting,
-        DEFAULT_MOBILE_APP_URL
+      void firebaseBridge.sendPushRequest(
+        buildFirebaseAlertPayload(
+          persisted.settings.mobilePush,
+          activeAlert.stage,
+          activeAlert.meeting,
+          DEFAULT_MOBILE_APP_URL
+        )
       );
     }
   } else if (activeAlert && !activeAlert.isTest) {
@@ -599,10 +621,12 @@ function runSchedulerTick(): void {
     activeBriefing = evalResult.briefingToTrigger;
     windowManager.showBriefing();
     if (persisted.settings.mobilePush.enabled && persisted.settings.mobilePush.sendBriefings) {
-      void sendMobileBriefingPush(
-        persisted.settings.mobilePush,
-        activeBriefing,
-        DEFAULT_MOBILE_APP_URL
+      void firebaseBridge.sendPushRequest(
+        buildFirebaseBriefingPayload(
+          persisted.settings.mobilePush,
+          activeBriefing,
+          DEFAULT_MOBILE_APP_URL
+        )
       );
     }
   }
@@ -709,6 +733,7 @@ function resolveEventAction(eventId: string, action: 'joined' | 'already-in' | '
   }
 
   runSchedulerTick();
+  void firebaseBridge.syncToCloud(enrichedMeetings, true);
   if (syncPending) {
     syncPending = false;
     void syncCalendar();
@@ -766,6 +791,7 @@ function registerIpcHandlers(): void {
       const updated = togglePin(store.getLearning(), kind, key, label, pin);
       store.setLearning(updated);
       runSchedulerTick();
+      void firebaseBridge.syncToCloud(enrichedMeetings, true);
     }
   );
 
@@ -784,6 +810,7 @@ function registerIpcHandlers(): void {
       void syncCalendar();
     } else {
       runSchedulerTick();
+      void firebaseBridge.syncToCloud(enrichedMeetings, true);
     }
   });
 
@@ -819,6 +846,9 @@ function registerIpcHandlers(): void {
         onboardingDismissed: true,
         userEmail: accountEmail
       });
+      if (!store.getFirebaseSession()) {
+        await firebaseBridge.signInWithGoogleTokens(accountEmail, tokens).catch(() => undefined);
+      }
       await syncCalendar();
       return { ok: true };
     } catch (err) {
@@ -834,6 +864,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('mp:disconnect-google', async () => {
     store.clearAllGoogleAccounts();
+    firebaseBridge.signOut();
     accountSyncErrors.clear();
     store.updateSettings({ mode: 'demo', selectedCalendarIds: ['primary'] });
     await syncCalendar();
@@ -928,17 +959,14 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('mp:test-mobile-push', async () => {
-    return sendTestMobilePush(store.getState().settings.mobilePush, DEFAULT_MOBILE_APP_URL);
+    await firebaseBridge.syncToCloud(enrichedMeetings, true);
+    return firebaseBridge.sendPushRequest(
+      buildFirebaseTestPayload(store.getState().settings.mobilePush, DEFAULT_MOBILE_APP_URL)
+    );
   });
 
-  ipcMain.handle('mp:regen-mobile-topic', () => {
-    const nextTopic = generateMobileTopic();
-    const current = store.getState().settings.mobilePush;
-    store.updateSettings({
-      mobilePush: { ...current, topic: nextTopic }
-    });
-    broadcastSnapshot();
-    return nextTopic;
+  ipcMain.handle('mp:sync-cloud-now', async () => {
+    await firebaseBridge.syncToCloud(enrichedMeetings, true);
   });
 }
 
@@ -971,6 +999,10 @@ void app.whenReady().then(async () => {
 
   updater = new AppUpdaterController(app.getVersion(), app.isPackaged, () => {
     rebuildTrayMenu();
+    broadcastSnapshot();
+  });
+
+  firebaseBridge = new FirebaseDesktopBridge(store, () => {
     broadcastSnapshot();
   });
 

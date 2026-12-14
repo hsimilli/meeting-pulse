@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { recordMeetingOutcome, scoreMissRisk } from '../src/main/learning';
 import { evaluateSchedulerTick } from '../src/main/scheduler';
 import { createDefaultLearningState, createDefaultSettings, StateStore } from '../src/main/store';
-import { sendMobileNtfyNotification } from '../src/mobile/mobileNotifications';
+import { buildWebPushMulticastPayload } from '../functions/src/pushLogic';
 import { createDefaultLearningState as createMobileLearning } from '../src/mobile/mobileDefaults';
 import { mergeMobileSyncPayload, MobilePersistedState } from '../src/mobile/mobileStore';
 import { getNextActionableMeeting } from '../src/renderer/utils';
@@ -203,16 +203,9 @@ describe('v1.3 user flow & edge-case fixes', () => {
     ).rejects.toThrow(/401/);
   });
 
-  it('sendMobileNtfyNotification redacts titles & links in privacyMode', async () => {
-    const fetchSpy = vi.fn(async () => new Response('ok', { status: 200 }));
-    vi.stubGlobal('fetch', fetchSpy);
-    vi.stubGlobal('window', {
-      location: { origin: 'https://hsimilli.github.io', pathname: '/meeting-pulse/' }
-    });
-
-    const res = await sendMobileNtfyNotification({
-      serverUrl: 'https://ntfy.sh',
-      topic: 'mp-0123456789abcdef',
+  it('buildWebPushMulticastPayload redacts titles & links in privacyMode and strips unsafe URLs', () => {
+    const payload = buildWebPushMulticastPayload({
+      tokens: ['token-alpha-0123456789abcdef'],
       title: 'STARTING NOW: Secret Acquisition Review',
       body: 'Join Secret Room',
       url: 'https://meet.google.com/sec-ret-url',
@@ -220,17 +213,23 @@ describe('v1.3 user flow & edge-case fixes', () => {
       privacyMode: true
     });
 
-    expect(res.ok).toBe(true);
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    const callInit = (fetchSpy.mock.calls[0] as unknown as [string, RequestInit])[1];
-    const headers = callInit.headers as Record<string, string>;
-    expect(headers.Title).toBe('STARTING NOW: Upcoming meeting');
-    expect(headers.Title).not.toContain('Secret Acquisition');
-    expect(headers.Click).toBe('https://hsimilli.github.io/meeting-pulse/');
-    expect(headers.Actions).not.toContain('meet.google.com');
+    expect(payload.data.title).toBe('STARTING NOW: Upcoming meeting');
+    expect(payload.data.title).not.toContain('Secret Acquisition');
+    expect(payload.data.url).toBe('https://meeting-pulse-app.web.app/');
+    expect(payload.webpush.fcmOptions.link).toBe('https://meeting-pulse-app.web.app/');
+
+    const unsafeUrlPayload = buildWebPushMulticastPayload({
+      tokens: ['token-beta-0123456789abcdef'],
+      title: 'Team Sync',
+      body: 'Join now',
+      url: 'javascript:alert(1)',
+      urgent: false,
+      privacyMode: false
+    });
+    expect(unsafeUrlPayload.data.url).toBe('https://meeting-pulse-app.web.app/');
   });
 
-  it('mergeMobileSyncPayload updates mobile timing, ntfy privacy mode, and VIP/muted pins without dropping accounts', () => {
+  it('mergeMobileSyncPayload updates mobile timing, push privacy mode, and VIP/muted pins without dropping accounts', () => {
     const baseState: MobilePersistedState = {
       mode: 'google',
       webClientId: 'client-123',
@@ -253,10 +252,9 @@ describe('v1.3 user flow & edge-case fixes', () => {
       eventActions: {},
       soundEnabled: true,
       notificationsEnabled: true,
-      ntfyEnabled: false,
-      ntfyServerUrl: 'https://ntfy.sh',
-      ntfyTopic: '',
-      ntfyPrivacyMode: false,
+      pushEnabled: false,
+      pushPrivacyMode: false,
+      fcmToken: '',
       headsUpMinutes: 3,
       takeoverMinutes: 1,
       adaptiveEscalation: true,
@@ -269,9 +267,6 @@ describe('v1.3 user flow & edge-case fixes', () => {
       takeoverMinutes: 6,
       mobilePush: {
         enabled: true,
-        serverUrl: 'https://ntfy.sh',
-        topic: 'mp-fedcba9876543210fedcba9876543210',
-        authToken: '',
         mode: 'away-or-high-risk',
         sendBriefings: true,
         awayThresholdSeconds: 45,
@@ -285,8 +280,8 @@ describe('v1.3 user flow & edge-case fixes', () => {
     expect(synced.accounts.length).toBe(1);
     expect(synced.headsUpMinutes).toBe(4);
     expect(synced.takeoverMinutes).toBe(3); // clamped < headsUpMinutes
-    expect(synced.ntfyEnabled).toBe(true);
-    expect(synced.ntfyPrivacyMode).toBe(true);
+    expect(synced.pushEnabled).toBe(true);
+    expect(synced.pushPrivacyMode).toBe(true);
     expect(synced.learningByMode.google.series['series:board'].pin).toBe('vip');
     expect(synced.learningByMode.google.series['series:chat'].pin).toBe('muted');
     expect(synced.learningByMode.google.attendees['ceo@acme.com'].pin).toBe('vip');

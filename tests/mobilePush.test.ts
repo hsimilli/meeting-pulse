@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { buildNtfyAlertRequest, shouldSendMobilePush } from '../src/main/mobilePush';
-import { generateMobileTopic } from '../src/main/store';
+import { buildWebPushMulticastPayload } from '../functions/src/pushLogic';
+import {
+  buildFirebaseAlertPayload,
+  buildFirebaseBriefingPayload,
+  shouldSendMobilePush
+} from '../src/main/mobilePush';
 import { isNewerRemoteBuild } from '../src/mobile/mobileNotifications';
 import { ActivityContext, EnrichedMeeting, MobilePushSettings } from '../src/shared/types';
 
@@ -46,19 +50,18 @@ const awayFromDesk: ActivityContext = {
 
 const basePush: MobilePushSettings = {
   enabled: true,
-  serverUrl: 'https://ntfy.sh',
-  topic: 'mp-secret-topic-123',
-  authToken: '',
   mode: 'away-or-high-risk',
   sendBriefings: true,
   awayThresholdSeconds: 45,
   privacyMode: false
 };
 
-describe('mobile push notifications (ntfy)', () => {
+describe('mobile push notifications (Firebase FCM)', () => {
   it('respects push mode, away threshold, VIP/high-risk, and mute suppression', () => {
     const normalMeeting = makeMeeting();
-    expect(shouldSendMobilePush({ ...basePush, enabled: false }, 'takeover', normalMeeting, awayFromDesk)).toBe(false);
+    expect(
+      shouldSendMobilePush({ ...basePush, enabled: false }, 'takeover', normalMeeting, awayFromDesk)
+    ).toBe(false);
 
     // away-or-high-risk: skips heads-up if user is actively at laptop & medium risk
     expect(shouldSendMobilePush(basePush, 'heads-up', normalMeeting, activeAtDesk)).toBe(false);
@@ -102,45 +105,63 @@ describe('mobile push notifications (ntfy)', () => {
     ).toBe(false);
   });
 
-  it('builds ntfy request with priority, 1-tap Join action, and click URL', () => {
-    const req = buildNtfyAlertRequest(
-      { ...basePush, authToken: 'tk_abc' },
+  it('builds Firebase alert and briefing payloads cleanly with meeting join URLs', () => {
+    const payload = buildFirebaseAlertPayload(
+      basePush,
       'takeover',
       makeMeeting(),
-      'https://hsimilli.github.io/meeting-pulse/',
+      'https://meeting-pulse-app.web.app/',
       Date.parse('2026-12-14T14:59:00.000Z')
     );
 
-    expect(req.url).toBe('https://ntfy.sh/mp-secret-topic-123');
-    expect(req.headers.Priority).toBe('5');
-    expect(req.headers.Title).toBe('STARTING NOW: Product Launch Sync');
-    expect(req.headers.Click).toBe('https://meet.google.com/abc-defg-hij');
-    expect(req.headers.Actions).toContain('Join Meeting');
-    expect(req.headers.Actions).toContain('https://hsimilli.github.io/meeting-pulse/');
-    expect(req.headers.Authorization).toBe('Bearer tk_abc');
+    expect(payload.kind).toBe('alert');
+    expect(payload.stage).toBe('takeover');
+    expect(payload.title).toBe('STARTING NOW: Product Launch Sync');
+    expect(payload.url).toBe('https://meet.google.com/abc-defg-hij');
+    expect(payload.privacyMode).toBe(false);
+
+    const briefing = buildFirebaseBriefingPayload(basePush, {
+      period: 'morning',
+      generatedAt: Date.now(),
+      meetings: [makeMeeting()],
+      stats: {
+        total: 3,
+        highImportance: 1,
+        highRisk: 1,
+        nextFreeWindowLabel: '45m at 16:00'
+      }
+    });
+    expect(briefing.kind).toBe('briefing');
+    expect(briefing.title).toContain('Morning');
+    expect(briefing.body).toContain('Product Launch Sync');
   });
 
-  it('redacts meeting titles and join links when privacyMode is enabled', () => {
-    const req = buildNtfyAlertRequest(
+  it('redacts meeting titles and join links in Firebase push payloads when privacyMode is enabled', () => {
+    const payload = buildFirebaseAlertPayload(
       { ...basePush, privacyMode: true },
       'takeover',
       makeMeeting({ title: 'Confidential Board Acquisition' }),
-      'https://hsimilli.github.io/meeting-pulse/',
+      'https://meeting-pulse-app.web.app/',
       Date.parse('2026-12-14T14:59:00.000Z')
     );
 
-    expect(req.headers.Title).toBe('STARTING NOW: Upcoming meeting');
-    expect(req.headers.Title).not.toContain('Confidential Board');
-    expect(req.body).not.toContain('Confidential Board');
-    expect(req.headers.Click).toBe('https://hsimilli.github.io/meeting-pulse/');
-    expect(req.headers.Actions).not.toContain('meet.google.com');
-  });
+    expect(payload.title).toBe('STARTING NOW: Upcoming meeting');
+    expect(payload.title).not.toContain('Confidential Board');
+    expect(payload.body).not.toContain('Confidential Board');
+    expect(payload.url).toBe('https://meeting-pulse-app.web.app/');
 
-  it('generates 128-bit high-entropy mobile topics', () => {
-    const t1 = generateMobileTopic();
-    const t2 = generateMobileTopic();
-    expect(t1).toMatch(/^mp-[0-9a-f]{32}$/);
-    expect(t1).not.toBe(t2);
+    const fcmMsg = buildWebPushMulticastPayload({
+      tokens: ['fcm-token-12345678901234567890'],
+      title: 'STARTING NOW: Confidential Board Acquisition',
+      body: 'Join room now',
+      url: 'https://meet.google.com/secret',
+      urgent: true,
+      privacyMode: true
+    });
+    expect(fcmMsg.data.title).toBe('STARTING NOW: Upcoming meeting');
+    expect(fcmMsg.data.url).toBe('https://meeting-pulse-app.web.app/');
+    expect(fcmMsg.data.urgent).toBe('1');
+    expect(fcmMsg.webpush.headers.Urgency).toBe('high');
   });
 
   it('detects newer mobile remote builds cleanly', () => {

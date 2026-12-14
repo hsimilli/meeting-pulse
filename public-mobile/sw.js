@@ -1,4 +1,4 @@
-const CACHE_NAME = 'meetingpulse-mobile-v9';
+const CACHE_NAME = 'meetingpulse-mobile-v10';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -22,6 +22,36 @@ self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     void self.skipWaiting();
   }
+});
+
+self.addEventListener('push', (event) => {
+  if (!event.data) return;
+  let raw = {};
+  try {
+    raw = event.data.json();
+  } catch {
+    raw = { notification: { title: 'MeetingPulse', body: event.data.text() } };
+  }
+  const data = raw.data || {};
+  const notif = raw.notification || {};
+  const title = String(data.title || notif.title || 'MeetingPulse');
+  const body = String(data.body || notif.body || 'Upcoming meeting');
+  const targetUrl = typeof data.url === 'string' && data.url ? data.url : './';
+  const tag = typeof data.tag === 'string' && data.tag ? data.tag : 'meetingpulse-fcm';
+  const urgent = String(data.urgent || '') === '1' || String(data.urgent || '') === 'true';
+
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      icon: './icon-192.png?v=2',
+      badge: './badge-96.png?v=1',
+      tag,
+      renotify: true,
+      requireInteraction: urgent,
+      vibrate: urgent ? [250, 100, 250, 100, 350] : [180, 80, 180],
+      data: { url: targetUrl }
+    })
+  );
 });
 
 self.addEventListener('notificationclick', (event) => {
