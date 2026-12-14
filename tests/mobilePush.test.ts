@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildNtfyAlertRequest, shouldSendMobilePush } from '../src/main/mobilePush';
+import { isNewerRemoteBuild } from '../src/mobile/mobileNotifications';
 import { ActivityContext, EnrichedMeeting, MobilePushSettings } from '../src/shared/types';
 
 function makeMeeting(overrides: Partial<EnrichedMeeting> = {}): EnrichedMeeting {
@@ -115,5 +116,11 @@ describe('mobile push notifications (ntfy)', () => {
     expect(req.headers.Actions).toContain('Join Meeting');
     expect(req.headers.Actions).toContain('https://hsimilli.github.io/meeting-pulse/');
     expect(req.headers.Authorization).toBe('Bearer tk_abc');
+  });
+
+  it('detects newer mobile remote builds cleanly', () => {
+    expect(isNewerRemoteBuild('2026-12-14T15:00:00.000Z', '2026-12-14T15:05:00.000Z')).toBe(true);
+    expect(isNewerRemoteBuild('2026-12-14T15:00:00.000Z', '2026-12-14T15:00:00.000Z')).toBe(false);
+    expect(isNewerRemoteBuild('2026-12-14T15:00:00.000Z', undefined)).toBe(false);
   });
 });

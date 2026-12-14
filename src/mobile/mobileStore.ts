@@ -25,6 +25,10 @@ export interface MobilePersistedState {
   };
   eventActions: Record<string, EventActionState>;
   soundEnabled: boolean;
+  notificationsEnabled: boolean;
+  ntfyEnabled: boolean;
+  ntfyServerUrl: string;
+  ntfyTopic: string;
   headsUpMinutes: number;
   adaptiveEscalation: boolean;
 }
@@ -41,6 +45,10 @@ export function loadMobileState(): MobilePersistedState {
     },
     eventActions: {},
     soundEnabled: true,
+    notificationsEnabled: true,
+    ntfyEnabled: false,
+    ntfyServerUrl: 'https://ntfy.sh',
+    ntfyTopic: '',
     headsUpMinutes: 3,
     adaptiveEscalation: true
   };

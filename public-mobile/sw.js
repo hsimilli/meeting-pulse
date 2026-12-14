@@ -1,4 +1,4 @@
-const CACHE_NAME = 'meetingpulse-mobile-v3';
+const CACHE_NAME = 'meetingpulse-mobile-v4';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -18,11 +18,43 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    void self.skipWaiting();
+  }
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || './';
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+      for (const client of windowClients) {
+        if ('focus' in client) {
+          void client.focus();
+          if (targetUrl && targetUrl !== './' && targetUrl.startsWith('http')) {
+            return self.clients.openWindow(targetUrl);
+          }
+          return client;
+        }
+      }
+      return self.clients.openWindow(targetUrl);
+    })
+  );
+});
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+
+  // Never cache version.json so remote update checks are always fresh
+  if (url.pathname.endsWith('/version.json')) {
+    event.respondWith(fetch(req, { cache: 'no-store' }));
+    return;
+  }
 
   // Always let OAuth redirects & HTML navigations hit the network fresh
   if (req.mode === 'navigate') {

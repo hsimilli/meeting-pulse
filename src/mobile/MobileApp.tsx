@@ -52,6 +52,15 @@ import {
   MobilePersistedState,
   saveMobileState
 } from './mobileStore';
+import {
+  applyMobileRemoteUpdate,
+  checkForMobileRemoteUpdate,
+  getNotificationPermissionState,
+  MobileNotificationPermission,
+  requestMobileNotificationPermission,
+  sendMobileNtfyNotification,
+  showMobileSystemNotification
+} from './mobileNotifications';
 
 type MobileTab = 'today' | 'briefing' | 'insights' | 'accounts';
 
@@ -95,6 +104,62 @@ export function MobileApp() {
   const [showInstallModal, setShowInstallModal] = useState(false);
   const [installDismissed, setInstallDismissed] = useState(false);
   const isIos = useMemo(() => detectIos(), []);
+  const [notifPermission, setNotifPermission] = useState<MobileNotificationPermission>(
+    getNotificationPermissionState
+  );
+  const [updateAvailable, setUpdateAvailable] = useState<{
+    available: boolean;
+    remoteVersion?: string;
+    message?: string;
+    checking?: boolean;
+  }>({ available: false });
+  const [snoozedIds, setSnoozedIds] = useState<Record<string, number>>({});
+  const [testTakeoverMeeting, setTestTakeoverMeeting] = useState<EnrichedMeeting | null>(null);
+  const [ntfyTestMsg, setNtfyTestMsg] = useState<string | null>(null);
+
+  const runRemoteUpdateCheck = useCallback(async (manual = false) => {
+    if (manual) {
+      setUpdateAvailable((prev) => ({ ...prev, checking: true, message: 'Checking for updates...' }));
+    }
+    const res = await checkForMobileRemoteUpdate(__MOBILE_BUILD_ID__);
+    if (res.error) {
+      setUpdateAvailable((prev) => ({
+        ...prev,
+        checking: false,
+        message: manual ? res.error : prev.message
+      }));
+      return;
+    }
+    if (res.updateAvailable) {
+      setUpdateAvailable({
+        available: true,
+        remoteVersion: res.remoteVersion,
+        checking: false,
+        message: `New version v${res.remoteVersion ?? __MOBILE_APP_VERSION__} is ready.`
+      });
+    } else {
+      setUpdateAvailable({
+        available: false,
+        checking: false,
+        message: manual ? `You're on the latest build (v${__MOBILE_APP_VERSION__}).` : undefined
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    void runRemoteUpdateCheck(false);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        void runRemoteUpdateCheck(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    const id = setInterval(() => void runRemoteUpdateCheck(false), 600_000);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      clearInterval(id);
+    };
+  }, [runRemoteUpdateCheck]);
 
   useEffect(() => {
     const onBeforeInstall = (e: Event) => {
@@ -288,9 +353,9 @@ export function MobileApp() {
       pausedUntil: null,
       onboardingDismissed: true,
       mobilePush: {
-        enabled: false,
-        serverUrl: 'https://ntfy.sh',
-        topic: '',
+        enabled: state.ntfyEnabled,
+        serverUrl: state.ntfyServerUrl,
+        topic: state.ntfyTopic,
         authToken: '',
         mode: 'away-or-high-risk',
         sendBriefings: true,
@@ -337,19 +402,22 @@ export function MobileApp() {
     [meetings, nowMs]
   );
 
-  // Live in-app alert banner + chime/vibrate while mobile app is open
+  // Live in-app alert banner + full-screen takeover + OS push notifications
   const imminentAlert = useMemo(() => {
     if (!nextMeeting) return null;
     if (nextMeeting.userAction === 'joined' || nextMeeting.userAction === 'already-in') {
       return null;
     }
+    const snoozedUntil = snoozedIds[nextMeeting.id];
+    if (snoozedUntil && snoozedUntil > nowMs) return null;
+
     const minsLeft = (Date.parse(nextMeeting.startIso) - nowMs) / 60_000;
     if (minsLeft <= nextMeeting.missRisk.effectiveHeadsUpMin && minsLeft >= -3) {
       const stage = minsLeft <= nextMeeting.missRisk.effectiveTakeoverMin ? 'takeover' : 'heads-up';
       return { meeting: nextMeeting, stage: stage as 'heads-up' | 'takeover' };
     }
     return null;
-  }, [nextMeeting, nowMs]);
+  }, [nextMeeting, nowMs, snoozedIds]);
 
   useEffect(() => {
     if (!imminentAlert) return;
@@ -358,10 +426,45 @@ export function MobileApp() {
       lastAlertKey.current = key;
       if (state.soundEnabled) playAlertChime(imminentAlert.stage);
       if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-        navigator.vibrate(imminentAlert.stage === 'takeover' ? [250, 100, 250, 100, 350] : [180, 80, 180]);
+        navigator.vibrate(
+          imminentAlert.stage === 'takeover' ? [250, 100, 250, 100, 350] : [180, 80, 180]
+        );
+      }
+
+      const m = imminentAlert.meeting;
+      const urgent = imminentAlert.stage === 'takeover';
+      const title = urgent ? `STARTING NOW: ${m.title}` : `Starting soon: ${m.title}`;
+      const body = `${formatTimeRange(m.startIso, m.endIso)} · Importance ${m.importance.score} · Miss risk ${m.missRisk.level.toUpperCase()}`;
+      const joinUrl = m.meetingLink?.url || m.htmlLink;
+
+      if (state.notificationsEnabled) {
+        void showMobileSystemNotification({
+          title,
+          body,
+          url: joinUrl,
+          tag: `mp-${m.id}`,
+          urgent
+        });
+      }
+      if (state.ntfyEnabled && state.ntfyTopic.trim()) {
+        void sendMobileNtfyNotification({
+          serverUrl: state.ntfyServerUrl,
+          topic: state.ntfyTopic,
+          title,
+          body,
+          url: joinUrl,
+          urgent
+        });
       }
     }
-  }, [imminentAlert, state.soundEnabled]);
+  }, [
+    imminentAlert,
+    state.soundEnabled,
+    state.notificationsEnabled,
+    state.ntfyEnabled,
+    state.ntfyServerUrl,
+    state.ntfyTopic
+  ]);
 
   const handleAction = (meeting: EnrichedMeeting, action: 'joined' | 'skipped') => {
     if (action === 'joined') {
@@ -453,6 +556,36 @@ export function MobileApp() {
       </header>
 
       <main className="m-content">
+        {updateAvailable.available && (
+          <div
+            className="m-card"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              background:
+                'linear-gradient(135deg, rgba(59, 130, 246, 0.22), rgba(168, 85, 247, 0.2))',
+              borderColor: 'rgba(96, 165, 250, 0.55)'
+            }}
+          >
+            <div>
+              <div style={{ fontSize: 13.5, fontWeight: 700 }}>
+                Update Ready (v{updateAvailable.remoteVersion ?? __MOBILE_APP_VERSION__})
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                Tap to load the latest version without reinstalling
+              </div>
+            </div>
+            <button
+              className="m-btn m-btn-primary m-btn-sm"
+              onClick={() => void applyMobileRemoteUpdate()}
+            >
+              Update Now
+            </button>
+          </div>
+        )}
+
         {syncMsg && (
           <div
             className="m-card"
@@ -707,16 +840,204 @@ export function MobileApp() {
             </div>
 
             <div className="m-card">
-              <h3 style={{ fontSize: 14, fontWeight: 700, marginBottom: 8 }}>Alert Sound on Mobile</h3>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-                  Play chime &amp; vibrate when meeting starts while app is open
-                </span>
+              <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>
+                Mobile Notifications &amp; Takeover
+              </h3>
+              <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 12 }}>
+                Mobile OSes restrict apps from popping over other apps when locked—use OS push notifications below (works on lock screen!) plus full-screen takeover while MeetingPulse is open.
+              </p>
+
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  paddingBottom: 10,
+                  borderBottom: '1px solid var(--border)',
+                  marginBottom: 10
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>Sound &amp; Vibration</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                    Chime &amp; vibrate on heads-up and takeover
+                  </div>
+                </div>
                 <button
                   className={`m-switch ${state.soundEnabled ? 'on' : ''}`}
                   onClick={() => updateState((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }))}
                 />
               </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  paddingBottom: 10,
+                  borderBottom: '1px solid var(--border)',
+                  marginBottom: 10
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>Device Notifications</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                    Status: <strong>{notifPermission}</strong>
+                    {notifPermission === 'unsupported' && isIos
+                      ? ' (install to Home Screen on iOS)'
+                      : ''}
+                  </div>
+                </div>
+                {notifPermission === 'granted' ? (
+                  <button
+                    className={`m-switch ${state.notificationsEnabled ? 'on' : ''}`}
+                    onClick={() =>
+                      updateState((prev) => ({
+                        ...prev,
+                        notificationsEnabled: !prev.notificationsEnabled
+                      }))
+                    }
+                  />
+                ) : (
+                  <button
+                    className="m-btn m-btn-primary m-btn-sm"
+                    onClick={async () => {
+                      const next = await requestMobileNotificationPermission();
+                      setNotifPermission(next);
+                      if (next === 'granted') {
+                        updateState((prev) => ({ ...prev, notificationsEnabled: true }));
+                      }
+                    }}
+                  >
+                    Enable
+                  </button>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  className="m-btn m-btn-secondary m-btn-sm"
+                  onClick={async () => {
+                    const res = await showMobileSystemNotification({
+                      title: 'MeetingPulse Mobile Test',
+                      body: 'Tap to join or open your meeting!',
+                      url: nextMeeting?.meetingLink?.url,
+                      urgent: true
+                    });
+                    if (!res.ok && res.error) setNtfyTestMsg(res.error);
+                    else setNtfyTestMsg('Notification dispatched!');
+                  }}
+                >
+                  <Bell size={13} />
+                  Test Notification
+                </button>
+                <button
+                  className="m-btn m-btn-danger m-btn-sm"
+                  onClick={() => {
+                    const target = nextMeeting || meetings[0];
+                    if (target) setTestTakeoverMeeting(target);
+                  }}
+                >
+                  Test Takeover Popup
+                </button>
+              </div>
+            </div>
+
+            <div className="m-card">
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginBottom: 6
+                }}
+              >
+                <h3 style={{ fontSize: 15, fontWeight: 700 }}>Background Push via ntfy</h3>
+                <button
+                  className={`m-switch ${state.ntfyEnabled ? 'on' : ''}`}
+                  onClick={() =>
+                    updateState((prev) => ({ ...prev, ntfyEnabled: !prev.ntfyEnabled }))
+                  }
+                />
+              </div>
+              <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>
+                For guaranteed lock-screen pushes even when your phone browser is closed, pair the same private <code>mp-...</code> topic from your desktop <strong>Mobile Companion</strong> tab (or send pushes directly from here).
+              </p>
+
+              <input
+                className="m-input"
+                style={{ marginBottom: 8 }}
+                value={state.ntfyTopic}
+                onChange={(e) =>
+                  updateState((prev) => ({ ...prev, ntfyTopic: e.target.value.trim() }))
+                }
+                placeholder="mp-your-private-topic"
+              />
+
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <button
+                  className="m-btn m-btn-secondary m-btn-sm"
+                  disabled={!state.ntfyTopic.trim()}
+                  onClick={async () => {
+                    setNtfyTestMsg('Sending test ntfy push...');
+                    const res = await sendMobileNtfyNotification({
+                      serverUrl: state.ntfyServerUrl,
+                      topic: state.ntfyTopic,
+                      title: 'MeetingPulse Mobile Push Test',
+                      body: 'Push notifications are working on your phone!',
+                      url: nextMeeting?.meetingLink?.url,
+                      urgent: true
+                    });
+                    setNtfyTestMsg(res.ok ? 'Push sent via ntfy!' : `Error: ${res.error}`);
+                  }}
+                >
+                  Send Test ntfy Push
+                </button>
+                {ntfyTestMsg && (
+                  <span style={{ fontSize: 12, color: '#93c5fd' }}>{ntfyTestMsg}</span>
+                )}
+              </div>
+            </div>
+
+            <div className="m-card">
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 10,
+                  marginBottom: 6
+                }}
+              >
+                <div>
+                  <h3 style={{ fontSize: 15, fontWeight: 700 }}>Remote App Updates</h3>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                    Installed v{__MOBILE_APP_VERSION__} · Build {__MOBILE_BUILD_ID__.slice(0, 16).replace('T', ' ')}
+                  </div>
+                </div>
+                {updateAvailable.available ? (
+                  <button
+                    className="m-btn m-btn-primary m-btn-sm"
+                    onClick={() => void applyMobileRemoteUpdate()}
+                  >
+                    Update Now
+                  </button>
+                ) : (
+                  <button
+                    className="m-btn m-btn-secondary m-btn-sm"
+                    disabled={updateAvailable.checking}
+                    onClick={() => void runRemoteUpdateCheck(true)}
+                  >
+                    <RefreshCw size={12} />
+                    {updateAvailable.checking ? 'Checking' : 'Check Updates'}
+                  </button>
+                )}
+              </div>
+              {updateAvailable.message && (
+                <div style={{ fontSize: 12, color: '#93c5fd', marginTop: 4 }}>
+                  {updateAvailable.message}
+                </div>
+              )}
             </div>
           </>
         )}
@@ -865,6 +1186,114 @@ export function MobileApp() {
           </>
         )}
       </main>
+
+      {(testTakeoverMeeting || imminentAlert?.stage === 'takeover') && (
+        (() => {
+          const m = testTakeoverMeeting || imminentAlert!.meeting;
+          const isTest = Boolean(testTakeoverMeeting);
+          const countdown = formatCountdown(m.startIso, nowMs);
+          return (
+            <div
+              style={{
+                position: 'fixed',
+                inset: 0,
+                zIndex: 60,
+                background: 'rgba(4, 7, 15, 0.92)',
+                backdropFilter: 'blur(14px)',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'center',
+                padding: 20
+              }}
+            >
+              <div
+                className="m-card"
+                style={{
+                  maxWidth: 460,
+                  width: '100%',
+                  margin: '0 auto',
+                  padding: 22,
+                  background: 'linear-gradient(160deg, #131c31, #0d1424)',
+                  borderColor: 'rgba(244, 63, 94, 0.65)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 14
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span className="m-badge m-badge-risk-high">
+                    <Bell size={11} />
+                    {isTest ? 'TEST TAKEOVER' : 'MEETING STARTING'}
+                  </span>
+                  <span className={`m-badge m-badge-${m.importance.tier}`}>
+                    Imp {m.importance.score}
+                  </span>
+                </div>
+
+                <div
+                  style={{
+                    fontSize: 32,
+                    fontWeight: 800,
+                    fontVariantNumeric: 'tabular-nums',
+                    color: countdown.isLate ? '#fda4af' : '#f8fafc'
+                  }}
+                >
+                  {countdown.isLate ? countdown.label.toUpperCase() : `Starts ${countdown.label}`}
+                </div>
+
+                <div style={{ fontSize: 20, fontWeight: 700, lineHeight: 1.25 }}>{m.title}</div>
+                <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                  {formatTimeRange(m.startIso, m.endIso)}
+                  {m.calendarName ? ` · ${m.calendarName}` : ''}
+                </div>
+
+                <button
+                  className="m-btn m-btn-danger"
+                  style={{ width: '100%', padding: '14px 16px', fontSize: 16 }}
+                  onClick={() => {
+                    if (isTest) {
+                      setTestTakeoverMeeting(null);
+                    } else {
+                      handleAction(m, 'joined');
+                    }
+                  }}
+                >
+                  Join {formatProviderName(m.meetingLink?.provider)} Now
+                  <ExternalLink size={16} />
+                </button>
+
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    className="m-btn m-btn-secondary"
+                    style={{ flex: 1 }}
+                    onClick={() => {
+                      if (isTest) {
+                        setTestTakeoverMeeting(null);
+                      } else {
+                        setSnoozedIds((prev) => ({ ...prev, [m.id]: Date.now() + 60_000 }));
+                      }
+                    }}
+                  >
+                    Snooze 1m
+                  </button>
+                  <button
+                    className="m-btn m-btn-ghost"
+                    onClick={() => {
+                      if (isTest) {
+                        setTestTakeoverMeeting(null);
+                      } else {
+                        handleAction(m, 'skipped');
+                      }
+                    }}
+                  >
+                    Skip
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()
+      )}
 
       {showInstallModal && (
         <div
