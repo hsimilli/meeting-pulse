@@ -9,7 +9,8 @@ export const FIREBASE_CONFIG = {
   appId: '1:824090423590:web:33fbd0434af7ca7ac391e7'
 } as const;
 
-export const FIREBASE_VAPID_KEY = '';
+export const FIREBASE_VAPID_KEY =
+  'BGr469kNOKj5FxgSUb4CFAb5f1ViKwTUfd6Hltwxdkh-bjqVZGDzQHIaUQD_YedT7E0MxSzQQTVwTChhehFUlco';
 
 export function isFirebaseConfigured(): boolean {
   return Boolean(
