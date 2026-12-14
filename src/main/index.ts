@@ -22,7 +22,8 @@ import {
   EnrichedMeeting,
   SyncStatus
 } from '../shared/types';
-import { sampleLocalActivity } from './activityMonitor';
+import { sampleLocalActivity, disposeActivityMonitor } from './activityMonitor';
+import { sanitizeExternalUrl } from '../shared/urlSafety';
 import { generateDemoEvents, getDemoCalendars } from './demoCalendar';
 import {
   authenticateWithGoogleOAuth,
@@ -87,6 +88,16 @@ let bundledOAuth: BundledOAuthConfig = { clientId: '', clientSecret: '' };
 let activeAuthAbortController: AbortController | null = null;
 const accountSyncErrors = new Map<string, string | null>();
 let updater: AppUpdaterController;
+let syncPending = false;
+let lastBroadcastDigest = '';
+let lastBroadcastAt = 0;
+
+function openSafeExternal(url?: string): void {
+  const safe = sanitizeExternalUrl(url);
+  if (safe) {
+    void shell.openExternal(safe);
+  }
+}
 
 function getTrayImage(variant: TrayIconVariant): Electron.NativeImage {
   const buf = createTrayIconPng(variant, 32);
@@ -126,8 +137,61 @@ function getSnapshot(): AppSnapshot {
   };
 }
 
-function broadcastSnapshot(): void {
+function computeSnapshotDigest(snap: AppSnapshot): string {
+  return JSON.stringify({
+    settings: snap.settings,
+    syncStatus: snap.syncStatus,
+    googleAccounts: snap.googleAccounts.map((a) => ({
+      email: a.email,
+      selectedCalendarIds: a.selectedCalendarIds,
+      lastSyncedAt: a.lastSyncedAt,
+      error: a.error,
+      cals: a.calendars.length
+    })),
+    learningHistory: snap.learning.history.length,
+    pinnedSeries: Object.values(snap.learning.series)
+      .filter((s) => s.pin)
+      .map((s) => `${s.key}:${s.pin}`),
+    pinnedAttendees: Object.values(snap.learning.attendees)
+      .filter((a) => a.pin)
+      .map((a) => `${a.email}:${a.pin}`),
+    meetings: snap.meetings.map((m) => [
+      m.id,
+      m.status,
+      m.userAction ?? '',
+      m.snoozeCount,
+      m.importance.score,
+      m.importance.pinned ?? '',
+      m.missRisk.level
+    ]),
+    activity: [snap.activity.category, snap.activity.processName],
+    activeAlert: snap.activeAlert
+      ? [
+          snap.activeAlert.meeting.id,
+          snap.activeAlert.stage,
+          Boolean(snap.activeAlert.isTest),
+          snap.activeAlert.triggeredAt
+        ]
+      : null,
+    briefing: snap.briefing ? [snap.briefing.period, snap.briefing.generatedAt] : null,
+    updateState: [
+      snap.updateState.status,
+      snap.updateState.availableVersion ?? '',
+      Math.round(snap.updateState.downloadPercent ?? 0),
+      snap.updateState.message ?? ''
+    ]
+  });
+}
+
+function broadcastSnapshot(force = true): void {
   const snap = getSnapshot();
+  const digest = computeSnapshotDigest(snap);
+  const now = Date.now();
+  if (!force && digest === lastBroadcastDigest && now - lastBroadcastAt < 15_000) {
+    return;
+  }
+  lastBroadcastDigest = digest;
+  lastBroadcastAt = now;
   for (const win of windowManager.getAllWindows()) {
     if (!win.webContents.isLoading()) {
       win.webContents.send('mp:snapshot', snap);
@@ -153,7 +217,10 @@ async function getValidGoogleAccessTokenForAccount(email: string): Promise<strin
 }
 
 async function syncCalendar(): Promise<void> {
-  if (syncStatus.syncing) return;
+  if (syncStatus.syncing) {
+    syncPending = true;
+    return;
+  }
   const settings = store.getState().settings;
   syncStatus = { ...syncStatus, syncing: true, error: null };
   broadcastSnapshot();
@@ -241,6 +308,10 @@ async function syncCalendar(): Promise<void> {
   }
 
   runSchedulerTick();
+  if (syncPending) {
+    syncPending = false;
+    void syncCalendar();
+  }
 }
 
 function updateTrayVisuals(nextMeeting: EnrichedMeeting | null): void {
@@ -523,13 +594,22 @@ function runSchedulerTick(): void {
     ) ?? null;
 
   updateTrayVisuals(nextUpcoming);
-  broadcastSnapshot();
+  broadcastSnapshot(false);
 }
 
 function triggerTestAlert(stage: 'heads-up' | 'takeover'): void {
   const target =
-    enrichedMeetings.find((m) => !m.isAllDay && m.status !== 'ended') ??
-    enrichedMeetings[0] ??
+    enrichedMeetings.find(
+      (m) =>
+        !m.isAllDay &&
+        m.status !== 'ended' &&
+        m.importance.pinned !== 'muted' &&
+        m.userAction !== 'skipped' &&
+        m.userResponseStatus !== 'declined'
+    ) ??
+    enrichedMeetings.find(
+      (m) => !m.isAllDay && m.importance.pinned !== 'muted' && m.userResponseStatus !== 'declined'
+    ) ??
     enrichEvents(
       generateDemoEvents(Date.now(), store.getState().settings.userEmail),
       activity,
@@ -565,9 +645,9 @@ function resolveEventAction(eventId: string, action: 'joined' | 'already-in' | '
     (activeAlert?.meeting.id === eventId ? activeAlert.meeting : undefined);
 
   if (action === 'joined' && meeting?.meetingLink?.url) {
-    void shell.openExternal(meeting.meetingLink.url);
+    openSafeExternal(meeting.meetingLink.url);
   } else if (action === 'joined' && meeting?.htmlLink) {
-    void shell.openExternal(meeting.htmlLink);
+    openSafeExternal(meeting.htmlLink);
   }
 
   if (activeAlert?.isTest) {
@@ -601,6 +681,10 @@ function resolveEventAction(eventId: string, action: 'joined' | 'already-in' | '
   }
 
   runSchedulerTick();
+  if (syncPending) {
+    syncPending = false;
+    void syncCalendar();
+  }
 }
 
 function registerIpcHandlers(): void {
@@ -800,7 +884,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('mp:open-releases', () => {
-    void shell.openExternal(updater.getState().releasesUrl);
+    openSafeExternal(updater.getState().releasesUrl);
   });
 
   ipcMain.handle('mp:test-mobile-push', async () => {
@@ -824,6 +908,10 @@ app.on('second-instance', () => {
 
 app.on('window-all-closed', () => {
   // Keep tray app running on Windows even when dashboard is closed/hidden
+});
+
+app.on('before-quit', () => {
+  disposeActivityMonitor();
 });
 
 void app.whenReady().then(async () => {

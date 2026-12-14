@@ -18,6 +18,7 @@ interface Props {
 
 export function AlertView({ snapshot }: Props) {
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [keyboardArmed, setKeyboardArmed] = useState(true);
   const lastSoundKey = useRef<string>('');
   const alert = snapshot.activeAlert;
 
@@ -25,6 +26,16 @@ export function AlertView({ snapshot }: Props) {
     const id = setInterval(() => setNowMs(Date.now()), 500);
     return () => clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    if (!alert || alert.stage !== 'takeover') {
+      setKeyboardArmed(true);
+      return;
+    }
+    setKeyboardArmed(false);
+    const armTimer = setTimeout(() => setKeyboardArmed(true), 1500);
+    return () => clearTimeout(armTimer);
+  }, [alert?.meeting.id, alert?.stage, alert?.triggeredAt]);
 
   useEffect(() => {
     if (!alert) return;
@@ -38,6 +49,9 @@ export function AlertView({ snapshot }: Props) {
   useEffect(() => {
     if (!alert) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (alert.stage === 'takeover' && !keyboardArmed) {
+        return;
+      }
       if (e.key === 'Enter') {
         e.preventDefault();
         void window.meetingPulse.joinMeeting(alert.meeting.id);
@@ -48,7 +62,7 @@ export function AlertView({ snapshot }: Props) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [alert]);
+  }, [alert, keyboardArmed]);
 
   if (!alert) return null;
 
@@ -138,7 +152,7 @@ export function AlertView({ snapshot }: Props) {
             </span>
           </div>
           <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-            Enter: Join · Esc: Snooze 1m
+            {keyboardArmed ? 'Enter: Join · Esc: Snooze 1m' : 'Shortcuts arming…'}
           </span>
         </div>
 

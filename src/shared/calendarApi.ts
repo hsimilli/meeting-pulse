@@ -6,6 +6,7 @@ import {
   MeetingLink,
   MeetingProvider
 } from './types';
+import { sanitizeExternalUrl } from './urlSafety';
 
 export interface GoogleRawAttendee {
   email?: string;
@@ -56,30 +57,33 @@ const VIDEO_URL_PATTERNS: RegExp[] = [
 ];
 
 export function extractMeetingLink(raw: GoogleRawEvent): MeetingLink | undefined {
-  if (raw.hangoutLink) {
+  const safeHangout = sanitizeExternalUrl(raw.hangoutLink);
+  if (safeHangout) {
     return {
-      url: raw.hangoutLink,
-      provider: classifyProvider(raw.hangoutLink)
+      url: safeHangout,
+      provider: classifyProvider(safeHangout)
     };
   }
 
   const videoEntry = raw.conferenceData?.entryPoints?.find(
-    (ep) => ep.entryPointType === 'video' && ep.uri
+    (ep) => ep.entryPointType === 'video' && sanitizeExternalUrl(ep.uri)
   );
-  if (videoEntry?.uri) {
+  const safeVideoUri = sanitizeExternalUrl(videoEntry?.uri);
+  if (safeVideoUri) {
     return {
-      url: videoEntry.uri,
-      provider: classifyProvider(videoEntry.uri)
+      url: safeVideoUri,
+      provider: classifyProvider(safeVideoUri)
     };
   }
 
   const haystack = `${raw.location ?? ''}\n${raw.description ?? ''}`;
   for (const regex of VIDEO_URL_PATTERNS) {
     const match = haystack.match(regex);
-    if (match?.[0]) {
+    const safeMatch = sanitizeExternalUrl(match?.[0]);
+    if (safeMatch) {
       return {
-        url: match[0],
-        provider: classifyProvider(match[0])
+        url: safeMatch,
+        provider: classifyProvider(safeMatch)
       };
     }
   }
@@ -146,7 +150,7 @@ export function parseGoogleEvent(
     userResponseStatus: selfAttendee?.responseStatus ?? 'accepted',
     attendees,
     meetingLink: extractMeetingLink(raw),
-    htmlLink: raw.htmlLink
+    htmlLink: sanitizeExternalUrl(raw.htmlLink)
   };
 }
 

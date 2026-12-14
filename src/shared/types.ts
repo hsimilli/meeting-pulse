@@ -142,6 +142,17 @@ export interface MobilePushSettings {
   mode: MobilePushMode;
   sendBriefings: boolean;
   awayThresholdSeconds: number;
+  privacyMode: boolean;
+}
+
+export interface MobileSyncPayload {
+  v: 1;
+  headsUpMinutes: number;
+  takeoverMinutes: number;
+  mobilePush: MobilePushSettings;
+  vipSeries: Array<{ key: string; label: string }>;
+  mutedSeries: Array<{ key: string; label: string }>;
+  vipAttendees: Array<{ email: string; displayName?: string }>;
 }
 
 export interface AppSettings {

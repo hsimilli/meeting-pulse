@@ -4,6 +4,7 @@ import {
   EnrichedMeeting,
   MobilePushSettings
 } from '../shared/types';
+import { sanitizeExternalUrl } from '../shared/urlSafety';
 
 export const DEFAULT_MOBILE_APP_URL = 'https://hsimilli.github.io/meeting-pulse/';
 
@@ -37,8 +38,9 @@ export function shouldSendMobilePush(
 }
 
 function normalizeBaseUrl(serverUrl: string): string {
-  const cleaned = (serverUrl || 'https://ntfy.sh').trim().replace(/\/+$/, '');
-  return cleaned || 'https://ntfy.sh';
+  const safe = sanitizeExternalUrl(serverUrl);
+  if (!safe) return 'https://ntfy.sh';
+  return safe.replace(/\/+$/, '') || 'https://ntfy.sh';
 }
 
 export function buildNtfyAlertRequest(
@@ -55,39 +57,50 @@ export function buildNtfyAlertRequest(
   const baseUrl = normalizeBaseUrl(settings.serverUrl);
   const topic = encodeURIComponent(settings.topic.trim());
   const minsLeft = Math.max(0, Math.round((Date.parse(meeting.startIso) - nowMs) / 60_000));
+  const safeMobileUrl = sanitizeExternalUrl(mobileAppUrl) ?? DEFAULT_MOBILE_APP_URL;
+  const safeMeetingUrl = sanitizeExternalUrl(meeting.meetingLink?.url);
+  const isPrivate = Boolean(settings.privacyMode);
 
+  const displayLabel = isPrivate ? 'Upcoming meeting' : meeting.title;
   const title =
     stage === 'takeover'
-      ? `STARTING NOW: ${meeting.title}`
+      ? `STARTING NOW: ${displayLabel}`
       : minsLeft <= 1
-        ? `Starting in 1m: ${meeting.title}`
-        : `In ${minsLeft}m: ${meeting.title}`;
+        ? `Starting in 1m: ${displayLabel}`
+        : `In ${minsLeft}m: ${displayLabel}`;
 
   const timeLabel = new Date(meeting.startIso).toLocaleTimeString([], {
     hour: '2-digit',
     minute: '2-digit'
   });
 
-  const reasonSummary = [...meeting.importance.reasons, ...meeting.missRisk.reasons]
-    .slice(0, 3)
-    .join(' · ');
+  const bodyLines = isPrivate
+    ? [
+        `${timeLabel} · Importance ${meeting.importance.score} · Miss risk ${meeting.missRisk.level.toUpperCase()}`,
+        'Privacy mode enabled: open MeetingPulse for details and join link.'
+      ]
+    : [
+        `${timeLabel}${meeting.calendarName ? ` (${meeting.calendarName})` : ''} · Importance ${meeting.importance.score} · Miss risk ${meeting.missRisk.level.toUpperCase()}`
+      ];
 
-  const bodyLines = [
-    `${timeLabel}${meeting.calendarName ? ` (${meeting.calendarName})` : ''} · Importance ${meeting.importance.score} · Miss risk ${meeting.missRisk.level.toUpperCase()}`
-  ];
-  if (reasonSummary) bodyLines.push(reasonSummary);
+  if (!isPrivate) {
+    const reasonSummary = [...meeting.importance.reasons, ...meeting.missRisk.reasons]
+      .slice(0, 3)
+      .join(' · ');
+    if (reasonSummary) bodyLines.push(reasonSummary);
+  }
 
   const actions: string[] = [];
-  if (meeting.meetingLink?.url) {
-    actions.push(`view, Join Meeting, ${meeting.meetingLink.url}, clear=true`);
+  if (!isPrivate && safeMeetingUrl) {
+    actions.push(`view, Join Meeting, ${safeMeetingUrl}, clear=true`);
   }
-  actions.push(`view, Open Mobile App, ${mobileAppUrl}`);
+  actions.push(`view, Open Mobile App, ${safeMobileUrl}`);
 
   const headers: Record<string, string> = {
     Title: title.slice(0, 120),
     Priority: stage === 'takeover' ? '5' : '4',
     Tags: stage === 'takeover' ? 'rotating_light,calendar' : 'alarm_clock,calendar',
-    Click: meeting.meetingLink?.url || mobileAppUrl,
+    Click: (!isPrivate && safeMeetingUrl) || safeMobileUrl,
     Actions: actions.join('; ')
   };
 
@@ -154,31 +167,40 @@ export async function sendMobileBriefingPush(
   }
   const baseUrl = normalizeBaseUrl(settings.serverUrl);
   const topic = encodeURIComponent(settings.topic.trim());
+  const safeMobileUrl = sanitizeExternalUrl(mobileAppUrl) ?? DEFAULT_MOBILE_APP_URL;
   const label = briefing.period === 'morning' ? 'Morning Briefing' : 'Afternoon Check-In';
+  const isPrivate = Boolean(settings.privacyMode);
 
-  const topMeetings = briefing.meetings
-    .filter((m) => m.importance.pinned !== 'muted' && m.userAction !== 'skipped')
-    .slice(0, 4)
-    .map((m) => {
-      const t = new Date(m.startIso).toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit'
-      });
-      return `• ${t} ${m.title}`;
-    });
+  const topMeetings = isPrivate
+    ? []
+    : briefing.meetings
+        .filter((m) => m.importance.pinned !== 'muted' && m.userAction !== 'skipped')
+        .slice(0, 4)
+        .map((m) => {
+          const t = new Date(m.startIso).toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit'
+          });
+          return `• ${t} ${m.title}`;
+        });
 
-  const body = [
-    `${briefing.stats.total} meetings (${briefing.stats.highImportance} high-priority, ${briefing.stats.highRisk} high-risk)`,
-    `Next focus: ${briefing.stats.nextFreeWindowLabel}`,
-    ...topMeetings
-  ].join('\n');
+  const body = isPrivate
+    ? [
+        `${briefing.stats.total} meetings (${briefing.stats.highImportance} high-priority, ${briefing.stats.highRisk} high-risk)`,
+        'Privacy mode enabled: open MeetingPulse for agenda details.'
+      ].join('\n')
+    : [
+        `${briefing.stats.total} meetings (${briefing.stats.highImportance} high-priority, ${briefing.stats.highRisk} high-risk)`,
+        `Next focus: ${briefing.stats.nextFreeWindowLabel}`,
+        ...topMeetings
+      ].join('\n');
 
   const headers: Record<string, string> = {
     Title: `MeetingPulse ${label}`,
     Priority: '3',
     Tags: 'calendar,spiral_notepad',
-    Click: mobileAppUrl,
-    Actions: `view, Open Mobile App, ${mobileAppUrl}`
+    Click: safeMobileUrl,
+    Actions: `view, Open Mobile App, ${safeMobileUrl}`
   };
   if (settings.authToken.trim()) {
     headers.Authorization = `Bearer ${settings.authToken.trim()}`;
@@ -196,12 +218,13 @@ export async function sendTestMobilePush(
   }
   const baseUrl = normalizeBaseUrl(settings.serverUrl);
   const topic = encodeURIComponent(settings.topic.trim());
+  const safeMobileUrl = sanitizeExternalUrl(mobileAppUrl) ?? DEFAULT_MOBILE_APP_URL;
   const headers: Record<string, string> = {
     Title: 'MeetingPulse Test Alert',
     Priority: '4',
     Tags: 'bell,calendar',
-    Click: mobileAppUrl,
-    Actions: `view, Open Mobile App, ${mobileAppUrl}`
+    Click: safeMobileUrl,
+    Actions: `view, Open Mobile App, ${safeMobileUrl}`
   };
   if (settings.authToken.trim()) {
     headers.Authorization = `Bearer ${settings.authToken.trim()}`;

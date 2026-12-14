@@ -14,6 +14,36 @@ export class WindowManager {
     this.isQuitting = val;
   }
 
+  private createSafeWebPreferences(withPreload = true): Electron.WebPreferences {
+    return {
+      ...(withPreload ? { preload: this.getPreloadPath() } : {}),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    };
+  }
+
+  private applySecurityGuards(win: BrowserWindow): void {
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (event, targetUrl) => {
+      const devUrl = process.env.VITE_DEV_SERVER_URL;
+      if (devUrl && targetUrl.startsWith(devUrl)) {
+        return;
+      }
+      if (targetUrl.startsWith('file://')) {
+        const expectedDir = path
+          .join(app.getAppPath(), 'dist-renderer')
+          .replace(/\\/g, '/')
+          .toLowerCase();
+        const normalizedTarget = targetUrl.replace(/\\/g, '/').toLowerCase();
+        if (normalizedTarget.includes(expectedDir)) {
+          return;
+        }
+      }
+      event.preventDefault();
+    });
+  }
+
   private getPreloadPath(): string {
     return path.join(__dirname, '..', 'preload', 'index.js');
   }
@@ -48,12 +78,9 @@ export class WindowManager {
       icon: nativeImage.createFromBuffer(createTrayIconPng('normal', 64)),
       backgroundColor: '#0b101b',
       autoHideMenuBar: true,
-      webPreferences: {
-        preload: this.getPreloadPath(),
-        contextIsolation: true,
-        nodeIntegration: false
-      }
+      webPreferences: this.createSafeWebPreferences(true)
     });
+    this.applySecurityGuards(win);
 
     win.on('close', (e) => {
       if (!this.isQuitting) {
@@ -104,12 +131,9 @@ export class WindowManager {
       focusable: true,
       show: false,
       alwaysOnTop: true,
-      webPreferences: {
-        preload: this.getPreloadPath(),
-        contextIsolation: true,
-        nodeIntegration: false
-      }
+      webPreferences: this.createSafeWebPreferences(true)
     });
+    this.applySecurityGuards(win);
 
     win.setAlwaysOnTop(true, 'screen-saver');
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -157,12 +181,9 @@ export class WindowManager {
         skipTaskbar: true,
         show: false,
         alwaysOnTop: true,
-        webPreferences: {
-          preload: this.getPreloadPath(),
-          contextIsolation: true,
-          nodeIntegration: false
-        }
+        webPreferences: this.createSafeWebPreferences(true)
       });
+      this.applySecurityGuards(win);
 
       win.setAlwaysOnTop(true, 'screen-saver');
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -176,8 +197,9 @@ export class WindowManager {
       return;
     }
 
-    // Takeover: cover entire primary display bounds (unmissable!) + dim secondary displays
-    const bounds = primary.bounds;
+    // Takeover: cover active cursor display bounds (unmissable!) + dim other displays
+    const activeDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const bounds = activeDisplay.bounds;
     if (this.alertWin && !this.alertWin.isDestroyed()) {
       this.alertWin.setBounds(bounds);
       this.alertWin.setAlwaysOnTop(true, 'screen-saver');
@@ -196,12 +218,9 @@ export class WindowManager {
         skipTaskbar: true,
         show: false,
         alwaysOnTop: true,
-        webPreferences: {
-          preload: this.getPreloadPath(),
-          contextIsolation: true,
-          nodeIntegration: false
-        }
+        webPreferences: this.createSafeWebPreferences(true)
       });
+      this.applySecurityGuards(win);
 
       win.setAlwaysOnTop(true, 'screen-saver');
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -215,10 +234,10 @@ export class WindowManager {
       this.alertWin = win;
     }
 
-    // Add translucent dimmers on secondary monitors so user doesn't miss it on multi-monitor setups
+    // Add translucent dimmers on other monitors so user doesn't miss it on multi-monitor setups
     this.closeScrims();
     for (const disp of screen.getAllDisplays()) {
-      if (disp.id === primary.id) continue;
+      if (disp.id === activeDisplay.id) continue;
       const scrim = new BrowserWindow({
         x: disp.bounds.x,
         y: disp.bounds.y,
@@ -230,8 +249,10 @@ export class WindowManager {
         skipTaskbar: true,
         focusable: false,
         alwaysOnTop: true,
-        backgroundColor: '#99050914'
+        backgroundColor: '#99050914',
+        webPreferences: this.createSafeWebPreferences(false)
       });
+      this.applySecurityGuards(scrim);
       scrim.setAlwaysOnTop(true, 'screen-saver');
       scrim.setIgnoreMouseEvents(true);
       this.scrimWins.push(scrim);
@@ -278,12 +299,9 @@ export class WindowManager {
       skipTaskbar: true,
       show: false,
       alwaysOnTop: true,
-      webPreferences: {
-        preload: this.getPreloadPath(),
-        contextIsolation: true,
-        nodeIntegration: false
-      }
+      webPreferences: this.createSafeWebPreferences(true)
     });
+    this.applySecurityGuards(win);
 
     win.setAlwaysOnTop(true, 'floating');
     win.once('ready-to-show', () => {

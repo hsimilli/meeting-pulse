@@ -72,7 +72,7 @@ describe('oauthConfig & mode-isolated store', () => {
 
   it('isolates demo learning history from google workspace learning history', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-store-iso-'));
-    const store = new StateStore(tmpDir);
+    const store = new StateStore(tmpDir, undefined, { allowPlaintextTokenFallback: true });
 
     expect(store.getLearning('demo').history.length).toBeGreaterThan(0);
     expect(store.getLearning('google').history).toHaveLength(0);
@@ -107,7 +107,7 @@ describe('oauthConfig & mode-isolated store', () => {
 
   it('stores, updates calendars, and removes multiple Google accounts independently', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-multi-acc-'));
-    const store = new StateStore(tmpDir);
+    const store = new StateStore(tmpDir, undefined, { allowPlaintextTokenFallback: true });
 
     store.upsertGoogleAccount('hans@circuskitchens.com', {
       accessToken: 'tok-work',

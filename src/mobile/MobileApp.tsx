@@ -37,14 +37,19 @@ import {
   ActivityContext,
   AppSettings,
   CalendarEvent,
-  EnrichedMeeting
+  EnrichedMeeting,
+  LearningState,
+  MobileSyncPayload
 } from '../shared/types';
+import { sanitizeExternalUrl } from '../shared/urlSafety';
 import {
+  attemptSilentGoogleRefresh,
   consumeGoogleWebRedirect,
   DEFAULT_GOOGLE_WEB_CLIENT_ID,
   getCanonicalRedirectUri,
   startGoogleWebSignIn
 } from './googleWebAuth';
+import { decodeMobileSyncPayload } from './mobileSync';
 import {
   applyMobileAction,
   loadMobileState,
@@ -226,30 +231,47 @@ export function MobileApp() {
 
         await Promise.all(
           updatedAccounts.map(async (acc, idx) => {
+            let activeAccount = acc;
             if (Date.now() >= acc.expiresAt - 60_000) {
-              const msg = 'Session expired — tap Reconnect';
-              updatedAccounts[idx] = { ...acc, error: msg };
-              errors.push(`${acc.email}: ${msg}`);
-              return;
+              const silent = await attemptSilentGoogleRefresh(
+                targetState.webClientId,
+                acc.email
+              );
+              if (silent && silent.email === acc.email.toLowerCase()) {
+                activeAccount = {
+                  ...acc,
+                  accessToken: silent.accessToken,
+                  expiresAt: silent.expiresAt,
+                  error: null
+                };
+              } else {
+                const msg = 'Session expired — tap Reconnect';
+                updatedAccounts[idx] = { ...acc, error: msg };
+                errors.push(`${acc.email}: ${msg}`);
+                return;
+              }
             }
             try {
-              const calendars = await listGoogleCalendars(acc.accessToken, acc.email);
-              let selected = acc.selectedCalendarIds;
+              const calendars = await listGoogleCalendars(
+                activeAccount.accessToken,
+                activeAccount.email
+              );
+              let selected = activeAccount.selectedCalendarIds;
               if (selected.length === 1 && selected[0] === 'primary' && calendars.length > 0) {
                 const prim = calendars.find((c) => c.primary);
                 if (prim) selected = [prim.id];
               }
               const evs = await fetchGoogleEvents(
-                acc.accessToken,
+                activeAccount.accessToken,
                 calendars,
                 selected,
                 timeMin,
                 timeMax,
-                acc.email
+                activeAccount.email
               );
               eventLists.push(evs);
               updatedAccounts[idx] = {
-                ...acc,
+                ...activeAccount,
                 calendars,
                 selectedCalendarIds: selected,
                 lastSyncedAt: Date.now(),
@@ -273,10 +295,84 @@ export function MobileApp() {
     [updateState]
   );
 
-  // Consume Google OAuth implicit redirect on mount if returning from accounts.google.com
+  // Import optional #sync= payload from Desktop QR & consume Google OAuth redirect on mount
   useEffect(() => {
     let active = true;
-    const initial = loadMobileState();
+    let initial = loadMobileState();
+
+    const mergeSyncIntoLearning = (
+      learning: LearningState,
+      payload: MobileSyncPayload
+    ): LearningState => {
+      const nextSeries = { ...learning.series };
+      const nowTs = Date.now();
+      for (const s of payload.vipSeries) {
+        const prevEntry = nextSeries[s.key];
+        nextSeries[s.key] = {
+          key: s.key,
+          label: prevEntry?.label || s.label,
+          joinedCount: prevEntry?.joinedCount ?? 0,
+          skippedCount: prevEntry?.skippedCount ?? 0,
+          lateCount: prevEntry?.lateCount ?? 0,
+          emaLateSeconds: prevEntry?.emaLateSeconds ?? 0,
+          lastUpdated: nowTs,
+          pin: 'vip'
+        };
+      }
+      for (const s of payload.mutedSeries) {
+        const prevEntry = nextSeries[s.key];
+        nextSeries[s.key] = {
+          key: s.key,
+          label: prevEntry?.label || s.label,
+          joinedCount: prevEntry?.joinedCount ?? 0,
+          skippedCount: prevEntry?.skippedCount ?? 0,
+          lateCount: prevEntry?.lateCount ?? 0,
+          emaLateSeconds: prevEntry?.emaLateSeconds ?? 0,
+          lastUpdated: nowTs,
+          pin: 'muted'
+        };
+      }
+      const nextAttendees = { ...learning.attendees };
+      for (const a of payload.vipAttendees) {
+        const prevEntry = nextAttendees[a.email];
+        nextAttendees[a.email] = {
+          email: a.email,
+          displayName: prevEntry?.displayName || a.displayName,
+          joinedCount: prevEntry?.joinedCount ?? 0,
+          skippedCount: prevEntry?.skippedCount ?? 0,
+          pin: 'vip'
+        };
+      }
+      return {
+        ...learning,
+        series: nextSeries,
+        attendees: nextAttendees
+      };
+    };
+
+    if (window.location.hash.includes('sync=')) {
+      const synced = decodeMobileSyncPayload(window.location.hash);
+      window.history.replaceState(null, '', getCanonicalRedirectUri());
+      if (synced) {
+        initial = {
+          ...initial,
+          headsUpMinutes: synced.headsUpMinutes,
+          ntfyEnabled: synced.mobilePush.enabled,
+          ntfyServerUrl: synced.mobilePush.serverUrl,
+          ntfyTopic: synced.mobilePush.topic || initial.ntfyTopic,
+          learningByMode: {
+            demo: mergeSyncIntoLearning(initial.learningByMode.demo, synced),
+            google: mergeSyncIntoLearning(initial.learningByMode.google, synced)
+          }
+        };
+        saveMobileState(initial);
+        setState(initial);
+        setSyncMsg(
+          `Synced ${synced.vipSeries.length} VIP & ${synced.mutedSeries.length} muted rules from desktop.`
+        );
+      }
+    }
+
     void consumeGoogleWebRedirect()
       .then((res) => {
         if (!active) return;
@@ -359,7 +455,8 @@ export function MobileApp() {
         authToken: '',
         mode: 'away-or-high-risk',
         sendBriefings: true,
-        awayThresholdSeconds: 45
+        awayThresholdSeconds: 45,
+        privacyMode: false
       }
     }),
     [state]
@@ -468,8 +565,8 @@ export function MobileApp() {
 
   const handleAction = (meeting: EnrichedMeeting, action: 'joined' | 'skipped') => {
     if (action === 'joined') {
-      const url = meeting.meetingLink?.url || meeting.htmlLink;
-      if (url) window.open(url, '_blank', 'noopener,noreferrer');
+      const safeUrl = sanitizeExternalUrl(meeting.meetingLink?.url || meeting.htmlLink);
+      if (safeUrl) window.open(safeUrl, '_blank', 'noopener,noreferrer');
     }
     updateState((prev) => {
       const currentLearning = prev.learningByMode[prev.mode];
@@ -1118,7 +1215,7 @@ export function MobileApp() {
                   <div style={{ display: 'flex', gap: 6 }}>
                     <button
                       className="m-btn m-btn-secondary m-btn-sm"
-                      onClick={() => startGoogleWebSignIn(clientIdDraft)}
+                      onClick={() => startGoogleWebSignIn(clientIdDraft, { loginHint: acc.email })}
                     >
                       Reconnect
                     </button>

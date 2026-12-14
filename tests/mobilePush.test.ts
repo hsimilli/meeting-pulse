@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildNtfyAlertRequest, shouldSendMobilePush } from '../src/main/mobilePush';
+import { generateMobileTopic } from '../src/main/store';
 import { isNewerRemoteBuild } from '../src/mobile/mobileNotifications';
 import { ActivityContext, EnrichedMeeting, MobilePushSettings } from '../src/shared/types';
 
@@ -50,7 +51,8 @@ const basePush: MobilePushSettings = {
   authToken: '',
   mode: 'away-or-high-risk',
   sendBriefings: true,
-  awayThresholdSeconds: 45
+  awayThresholdSeconds: 45,
+  privacyMode: false
 };
 
 describe('mobile push notifications (ntfy)', () => {
@@ -116,6 +118,29 @@ describe('mobile push notifications (ntfy)', () => {
     expect(req.headers.Actions).toContain('Join Meeting');
     expect(req.headers.Actions).toContain('https://hsimilli.github.io/meeting-pulse/');
     expect(req.headers.Authorization).toBe('Bearer tk_abc');
+  });
+
+  it('redacts meeting titles and join links when privacyMode is enabled', () => {
+    const req = buildNtfyAlertRequest(
+      { ...basePush, privacyMode: true },
+      'takeover',
+      makeMeeting({ title: 'Confidential Board Acquisition' }),
+      'https://hsimilli.github.io/meeting-pulse/',
+      Date.parse('2026-12-14T14:59:00.000Z')
+    );
+
+    expect(req.headers.Title).toBe('STARTING NOW: Upcoming meeting');
+    expect(req.headers.Title).not.toContain('Confidential Board');
+    expect(req.body).not.toContain('Confidential Board');
+    expect(req.headers.Click).toBe('https://hsimilli.github.io/meeting-pulse/');
+    expect(req.headers.Actions).not.toContain('meet.google.com');
+  });
+
+  it('generates 128-bit high-entropy mobile topics', () => {
+    const t1 = generateMobileTopic();
+    const t2 = generateMobileTopic();
+    expect(t1).toMatch(/^mp-[0-9a-f]{32}$/);
+    expect(t1).not.toBe(t2);
   });
 
   it('detects newer mobile remote builds cleanly', () => {

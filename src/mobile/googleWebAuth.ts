@@ -45,7 +45,10 @@ function readAndClearOAuthState(): string | null {
   }
 }
 
-export function startGoogleWebSignIn(webClientId = DEFAULT_GOOGLE_WEB_CLIENT_ID): void {
+export function startGoogleWebSignIn(
+  webClientId = DEFAULT_GOOGLE_WEB_CLIENT_ID,
+  options?: { loginHint?: string }
+): void {
   const clientId = (webClientId || DEFAULT_GOOGLE_WEB_CLIENT_ID).trim();
   if (!clientId) {
     throw new Error('Enter a Google Web OAuth Client ID first.');
@@ -65,10 +68,110 @@ export function startGoogleWebSignIn(webClientId = DEFAULT_GOOGLE_WEB_CLIENT_ID)
     'scope',
     'https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/userinfo.email'
   );
-  authUrl.searchParams.set('prompt', 'select_account consent');
+  if (options?.loginHint) {
+    authUrl.searchParams.set('login_hint', options.loginHint);
+    authUrl.searchParams.set('prompt', 'consent');
+  } else {
+    authUrl.searchParams.set('prompt', 'select_account consent');
+  }
   authUrl.searchParams.set('state', state);
 
   window.location.assign(authUrl.toString());
+}
+
+export async function attemptSilentGoogleRefresh(
+  webClientId = DEFAULT_GOOGLE_WEB_CLIENT_ID,
+  loginHint?: string
+): Promise<MobileTokenResult | null> {
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    return null;
+  }
+  const clientId = (webClientId || DEFAULT_GOOGLE_WEB_CLIENT_ID).trim();
+  if (!clientId) return null;
+
+  const stateBytes = new Uint8Array(16);
+  crypto.getRandomValues(stateBytes);
+  const expectedState = Array.from(stateBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+
+  const redirectUri = getCanonicalRedirectUri();
+  const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+  authUrl.searchParams.set('client_id', clientId);
+  authUrl.searchParams.set('redirect_uri', redirectUri);
+  authUrl.searchParams.set('response_type', 'token');
+  authUrl.searchParams.set(
+    'scope',
+    'https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/userinfo.email'
+  );
+  authUrl.searchParams.set('prompt', 'none');
+  authUrl.searchParams.set('state', expectedState);
+  if (loginHint) {
+    authUrl.searchParams.set('login_hint', loginHint);
+  }
+
+  return new Promise<MobileTokenResult | null>((resolve) => {
+    let settled = false;
+    const iframe = document.createElement('iframe');
+    iframe.style.display = 'none';
+    iframe.setAttribute('aria-hidden', 'true');
+
+    const cleanup = () => {
+      window.removeEventListener('message', onMessage);
+      clearTimeout(timeoutId);
+      if (iframe.parentNode) {
+        iframe.parentNode.removeChild(iframe);
+      }
+    };
+
+    const finish = (result: MobileTokenResult | null) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data as { type?: string; hash?: string } | null;
+      if (!data || data.type !== 'mp-silent-oauth') return;
+
+      const rawHash = (data.hash || '').replace(/^#/, '');
+      const hashParams = new URLSearchParams(rawHash);
+      const accessToken = hashParams.get('access_token');
+      const returnedState = hashParams.get('state');
+      if (!accessToken || returnedState !== expectedState) {
+        finish(null);
+        return;
+      }
+
+      const expiresIn = Number(hashParams.get('expires_in') || '3600');
+      void fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      })
+        .then(async (resp) => {
+          if (!resp.ok) {
+            finish(null);
+            return;
+          }
+          const json = (await resp.json()) as { email?: string };
+          const email = (json.email || loginHint || '').trim().toLowerCase();
+          if (!email) {
+            finish(null);
+            return;
+          }
+          finish({
+            accessToken,
+            expiresAt: Date.now() + expiresIn * 1000,
+            email
+          });
+        })
+        .catch(() => finish(null));
+    };
+
+    const timeoutId = window.setTimeout(() => finish(null), 5000);
+    window.addEventListener('message', onMessage);
+    iframe.src = authUrl.toString();
+    document.body.appendChild(iframe);
+  });
 }
 
 export async function consumeGoogleWebRedirect(): Promise<MobileTokenResult | null> {

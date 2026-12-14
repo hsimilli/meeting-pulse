@@ -17,6 +17,7 @@ export interface EventActionState {
   headsUpFired?: boolean;
   takeoverFired?: boolean;
   missedRecorded?: boolean;
+  updatedAt?: number;
 }
 
 export interface PersistedGoogleAccount {
@@ -46,7 +47,7 @@ export interface PersistedState {
 }
 
 export function generateMobileTopic(): string {
-  return `mp-${crypto.randomBytes(8).toString('hex')}`;
+  return `mp-${crypto.randomBytes(16).toString('hex')}`;
 }
 
 export function createDefaultMobilePushSettings(): MobilePushSettings {
@@ -57,7 +58,8 @@ export function createDefaultMobilePushSettings(): MobilePushSettings {
     authToken: '',
     mode: 'away-or-high-risk',
     sendBriefings: true,
-    awayThresholdSeconds: 45
+    awayThresholdSeconds: 45,
+    privacyMode: false
   };
 }
 
@@ -286,14 +288,24 @@ export interface SafeCryptoAdapter {
   decrypt: (cipher: string) => string;
 }
 
+export interface StateStoreOptions {
+  allowPlaintextTokenFallback?: boolean;
+}
+
 export class StateStore {
   private readonly filePath: string;
   private readonly crypto?: SafeCryptoAdapter;
+  private readonly allowPlaintextTokenFallback: boolean;
   private state: PersistedState;
 
-  constructor(userDataDir: string, crypto?: SafeCryptoAdapter) {
+  constructor(
+    userDataDir: string,
+    crypto?: SafeCryptoAdapter,
+    options: StateStoreOptions = {}
+  ) {
     this.filePath = path.join(userDataDir, 'meeting-pulse-state.json');
     this.crypto = crypto;
+    this.allowPlaintextTokenFallback = Boolean(options.allowPlaintextTokenFallback);
     this.state = this.loadFromDisk();
   }
 
@@ -355,16 +367,22 @@ export class StateStore {
 
   setEventAction(eventId: string, updater: (prev: EventActionState) => EventActionState): void {
     const prev = this.getEventAction(eventId);
-    this.state.eventActions[eventId] = updater(prev);
+    const next = updater(prev);
+    this.state.eventActions[eventId] = {
+      ...next,
+      updatedAt: next.updatedAt ?? Date.now()
+    };
     this.pruneOldEventActions();
     this.save();
   }
 
   private pruneOldEventActions(): void {
-    const keys = Object.keys(this.state.eventActions);
-    if (keys.length <= 250) return;
-    for (const k of keys.slice(0, keys.length - 200)) {
-      delete this.state.eventActions[k];
+    const entries = Object.entries(this.state.eventActions);
+    if (entries.length <= 250) return;
+    entries.sort((a, b) => (a[1].updatedAt ?? 0) - (b[1].updatedAt ?? 0));
+    const excessCount = entries.length - 200;
+    for (let i = 0; i < excessCount; i += 1) {
+      delete this.state.eventActions[entries[i][0]];
     }
   }
 
@@ -375,6 +393,11 @@ export class StateStore {
     const serialized = JSON.stringify(tokens);
     if (this.crypto && this.crypto.isAvailable()) {
       return { oauthTokensEncrypted: this.crypto.encrypt(serialized) };
+    }
+    if (!this.allowPlaintextTokenFallback) {
+      throw new Error(
+        'Secure OS token encryption is unavailable; refusing to persist unencrypted Google OAuth tokens.'
+      );
     }
     return { oauthTokensPlain: tokens };
   }
