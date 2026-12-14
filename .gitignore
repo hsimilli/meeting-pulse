@@ -1,0 +1,7 @@
+node_modules/
+dist-electron/
+dist-renderer/
+release/
+oauth.config.json
+build/oauth.config.json
+*client_secret*.json

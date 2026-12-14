@@ -1,0 +1,857 @@
+import {
+  app,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  safeStorage,
+  shell,
+  Tray
+} from 'electron';
+import * as fs from 'fs';
+import * as path from 'path';
+import {
+  ActivityContext,
+  AlertPayload,
+  AppSettings,
+  AppSnapshot,
+  BriefingPayload,
+  CalendarEvent,
+  CalendarOption,
+  ConnectedGoogleAccount,
+  EnrichedMeeting,
+  SyncStatus
+} from '../shared/types';
+import { sampleLocalActivity } from './activityMonitor';
+import { generateDemoEvents, getDemoCalendars } from './demoCalendar';
+import {
+  authenticateWithGoogleOAuth,
+  fetchGoogleEvents,
+  listGoogleCalendars,
+  mergeMultiAccountEvents,
+  parseGoogleClientCredentialsJson,
+  refreshGoogleAccessToken
+} from './googleCalendar';
+import { recordMeetingOutcome, togglePin } from './learning';
+import {
+  BundledOAuthConfig,
+  loadBundledOAuthConfig,
+  resolveOAuthCredentials
+} from './oauthConfig';
+import { createTrayIconPng, TrayIconVariant } from './pngIcon';
+import { buildBriefingPayload, enrichEvents, evaluateSchedulerTick } from './scheduler';
+import { StateStore } from './store';
+import { AppUpdaterController } from './updater';
+import { WindowManager } from './windows';
+
+const isSmokeTest = process.argv.includes('--smoke-test');
+
+if (!isSmokeTest) {
+  const gotLock = app.requestSingleInstanceLock();
+  if (!gotLock) {
+    app.quit();
+  }
+}
+
+let store: StateStore;
+let windowManager: WindowManager;
+let tray: Tray | null = null;
+let lastTrayVariant: TrayIconVariant | null = null;
+
+let rawEvents: CalendarEvent[] = [];
+let enrichedMeetings: EnrichedMeeting[] = [];
+let availableCalendars: CalendarOption[] = getDemoCalendars();
+let activity: ActivityContext = {
+  idleSeconds: 0,
+  processName: '',
+  windowTitle: '',
+  category: 'other',
+  updatedAt: Date.now()
+};
+let syncStatus: SyncStatus = {
+  lastSyncedAt: null,
+  syncing: false,
+  error: null
+};
+let activeAlert: AlertPayload | null = null;
+let activeBriefing: BriefingPayload | null = null;
+let lastActivitySampleMs = 0;
+let bundledOAuth: BundledOAuthConfig = { clientId: '', clientSecret: '' };
+let activeAuthAbortController: AbortController | null = null;
+const accountSyncErrors = new Map<string, string | null>();
+let updater: AppUpdaterController;
+
+function getTrayImage(variant: TrayIconVariant): Electron.NativeImage {
+  const buf = createTrayIconPng(variant, 32);
+  return nativeImage.createFromBuffer(buf);
+}
+
+function getConnectedGoogleAccountsPublic(): ConnectedGoogleAccount[] {
+  return store.getGoogleAccounts().map((acc) => ({
+    email: acc.email,
+    selectedCalendarIds: acc.selectedCalendarIds,
+    calendars: acc.calendars,
+    lastSyncedAt: acc.lastSyncedAt ?? null,
+    error: accountSyncErrors.get(acc.email.toLowerCase()) ?? null
+  }));
+}
+
+function getSnapshot(): AppSnapshot {
+  const persisted = store.getState();
+  const googleAccounts = getConnectedGoogleAccountsPublic();
+  const resolvedCreds = resolveOAuthCredentials(persisted.settings, bundledOAuth);
+  return {
+    now: Date.now(),
+    settings: persisted.settings,
+    meetings: enrichedMeetings,
+    learning: store.getLearning(),
+    activity,
+    syncStatus,
+    availableCalendars,
+    googleAccounts,
+    googleConnected: persisted.settings.mode === 'google' && googleAccounts.length > 0,
+    hasBundledGoogleAuth: Boolean(bundledOAuth.clientId),
+    oauthCredentialSource: resolvedCreds.source,
+    activeAlert,
+    briefing: activeBriefing,
+    updateState: updater.getState()
+  };
+}
+
+function broadcastSnapshot(): void {
+  const snap = getSnapshot();
+  for (const win of windowManager.getAllWindows()) {
+    if (!win.webContents.isLoading()) {
+      win.webContents.send('mp:snapshot', snap);
+    }
+  }
+}
+
+async function getValidGoogleAccessTokenForAccount(email: string): Promise<string> {
+  const tokens = store.getAccountTokens(email);
+  if (!tokens) {
+    throw new Error(`Not signed in as ${email}.`);
+  }
+  const { clientId, clientSecret } = resolveOAuthCredentials(
+    store.getState().settings,
+    bundledOAuth
+  );
+  if (Date.now() < tokens.expiresAt - 120_000) {
+    return tokens.accessToken;
+  }
+  const refreshed = await refreshGoogleAccessToken(tokens, clientId, clientSecret);
+  store.setAccountTokens(email, refreshed);
+  return refreshed.accessToken;
+}
+
+async function syncCalendar(): Promise<void> {
+  if (syncStatus.syncing) return;
+  const settings = store.getState().settings;
+  syncStatus = { ...syncStatus, syncing: true, error: null };
+  broadcastSnapshot();
+
+  try {
+    if (settings.mode === 'demo') {
+      availableCalendars = getDemoCalendars();
+      rawEvents = generateDemoEvents(Date.now(), settings.userEmail);
+      syncStatus = { lastSyncedAt: Date.now(), syncing: false, error: null };
+    } else {
+      const accounts = store.getGoogleAccounts();
+      if (accounts.length === 0) {
+        availableCalendars = [];
+        rawEvents = [];
+        syncStatus = {
+          lastSyncedAt: Date.now(),
+          syncing: false,
+          error: 'No Google accounts connected.'
+        };
+      } else {
+        const now = Date.now();
+        const timeMin = new Date(now - 6 * 3600_000).toISOString();
+        const timeMax = new Date(now + 48 * 3600_000).toISOString();
+
+        const settled = await Promise.allSettled(
+          accounts.map(async (acc) => {
+            try {
+              const accessToken = await getValidGoogleAccessTokenForAccount(acc.email);
+              const calendars = await listGoogleCalendars(accessToken, acc.email);
+              store.updateAccountCalendars(acc.email, calendars, true);
+
+              // Read refreshed selectedCalendarIds after potential primary resolution
+              const latestAcc = store
+                .getGoogleAccounts()
+                .find((a) => a.email.toLowerCase() === acc.email.toLowerCase());
+              const selectedIds = latestAcc?.selectedCalendarIds ?? acc.selectedCalendarIds;
+
+              const events = await fetchGoogleEvents(
+                accessToken,
+                calendars,
+                selectedIds,
+                timeMin,
+                timeMax,
+                acc.email
+              );
+              accountSyncErrors.set(acc.email.toLowerCase(), null);
+              return { calendars, events };
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              accountSyncErrors.set(acc.email.toLowerCase(), msg);
+              throw err;
+            }
+          })
+        );
+
+        const allCalendars: CalendarOption[] = [];
+        const allEventLists: CalendarEvent[][] = [];
+        const errors: string[] = [];
+
+        settled.forEach((res, idx) => {
+          const email = accounts[idx].email;
+          if (res.status === 'fulfilled') {
+            allCalendars.push(...res.value.calendars);
+            allEventLists.push(res.value.events);
+          } else {
+            allCalendars.push(...accounts[idx].calendars);
+            const reason =
+              res.reason instanceof Error ? res.reason.message : String(res.reason);
+            errors.push(`${email}: ${reason}`);
+          }
+        });
+
+        availableCalendars = allCalendars;
+        rawEvents = mergeMultiAccountEvents(allEventLists);
+        syncStatus = {
+          lastSyncedAt: Date.now(),
+          syncing: false,
+          error: errors.length > 0 ? errors.join(' | ') : null
+        };
+      }
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    syncStatus = { ...syncStatus, syncing: false, error: msg };
+  }
+
+  runSchedulerTick();
+}
+
+function updateTrayVisuals(nextMeeting: EnrichedMeeting | null): void {
+  if (!tray) return;
+  const settings = store.getState().settings;
+  const now = Date.now();
+  const isPaused = Boolean(settings.pausedUntil && settings.pausedUntil > now);
+
+  let variant: TrayIconVariant = 'normal';
+  if (isPaused) variant = 'paused';
+  else if (activeAlert?.stage === 'takeover') variant = 'takeover';
+  else if (activeAlert?.stage === 'heads-up') variant = 'heads-up';
+
+  if (variant !== lastTrayVariant) {
+    tray.setImage(getTrayImage(variant));
+    lastTrayVariant = variant;
+  }
+
+  let tooltip = 'MeetingPulse — No upcoming meetings';
+  if (isPaused && settings.pausedUntil) {
+    const remMin = Math.max(1, Math.ceil((settings.pausedUntil - now) / 60_000));
+    tooltip = `MeetingPulse (Paused ${remMin}m)`;
+  } else if (nextMeeting) {
+    const mins = Math.round((Date.parse(nextMeeting.startIso) - now) / 60_000);
+    const when = mins > 0 ? `in ${mins}m` : mins === 0 ? 'now' : `${Math.abs(mins)}m ago`;
+    tooltip = `Next: ${nextMeeting.title} (${when})`;
+  }
+  tray.setToolTip(tooltip.slice(0, 120));
+}
+
+function rebuildTrayMenu(): void {
+  if (!tray) return;
+  const settings = store.getState().settings;
+  const isPaused = Boolean(settings.pausedUntil && settings.pausedUntil > Date.now());
+
+  const menu = Menu.buildFromTemplate([
+    { label: 'Open MeetingPulse Dashboard', click: () => windowManager.openDashboard(true) },
+    {
+      label: 'Show Daily Briefing',
+      click: () => triggerManualBriefing()
+    },
+    { type: 'separator' },
+    {
+      label: settings.showMiniBar ? 'Hide Top Countdown Mini-Bar' : 'Show Top Countdown Mini-Bar',
+      click: () => {
+        store.updateSettings({ showMiniBar: !settings.showMiniBar });
+        runSchedulerTick();
+      }
+    },
+    { label: 'Sync Calendar Now', click: () => void syncCalendar() },
+    { type: 'separator' },
+    {
+      label: 'Test 3-Min Heads-Up Banner',
+      click: () => triggerTestAlert('heads-up')
+    },
+    {
+      label: 'Test 1-Min Screen Takeover',
+      click: () => triggerTestAlert('takeover')
+    },
+    { type: 'separator' },
+    isPaused
+      ? {
+          label: 'Resume Alerts Now',
+          click: () => {
+            store.updateSettings({ pausedUntil: null });
+            rebuildTrayMenu();
+            runSchedulerTick();
+          }
+        }
+      : {
+          label: 'Pause Alerts',
+          submenu: [
+            {
+              label: 'For 30 minutes',
+              click: () => {
+                store.updateSettings({ pausedUntil: Date.now() + 30 * 60_000 });
+                windowManager.hideAlert();
+                activeAlert = null;
+                rebuildTrayMenu();
+                runSchedulerTick();
+              }
+            },
+            {
+              label: 'For 1 hour',
+              click: () => {
+                store.updateSettings({ pausedUntil: Date.now() + 60 * 60_000 });
+                windowManager.hideAlert();
+                activeAlert = null;
+                rebuildTrayMenu();
+                runSchedulerTick();
+              }
+            }
+          ]
+        },
+    {
+      label: 'Start with Windows',
+      type: 'checkbox',
+      checked: settings.autoLaunch,
+      click: (item) => {
+        applyAutoLaunch(item.checked);
+        store.updateSettings({ autoLaunch: item.checked });
+        broadcastSnapshot();
+      }
+    },
+    updater.getState().status === 'downloaded'
+      ? {
+          label: `Restart & Install Update v${updater.getState().availableVersion ?? ''}`,
+          click: () => {
+            windowManager.setQuitting(true);
+            updater.quitAndInstall();
+          }
+        }
+      : {
+          label: 'Check for Updates...',
+          click: () => {
+            void updater.checkForUpdates().then(() => {
+              windowManager.openDashboard(true);
+            });
+          }
+        },
+    { type: 'separator' },
+    {
+      label: 'Quit MeetingPulse',
+      click: () => {
+        windowManager.setQuitting(true);
+        app.quit();
+      }
+    }
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function applyAutoLaunch(enabled: boolean): void {
+  if (process.platform !== 'win32') return;
+  if (app.isPackaged) {
+    app.setLoginItemSettings({
+      openAtLogin: enabled,
+      path: process.execPath,
+      args: ['--minimized']
+    });
+  } else {
+    app.setLoginItemSettings({
+      openAtLogin: enabled,
+      args: ['--minimized']
+    });
+  }
+}
+
+function runSchedulerTick(): void {
+  const nowMs = Date.now();
+  const persisted = store.getState();
+
+  // Sample local Windows foreground activity every 15s when a meeting is within 15 min
+  const hasImminent = rawEvents.some((ev) => {
+    if (ev.isAllDay || ev.userResponseStatus === 'declined') return false;
+    const mins = (Date.parse(ev.startIso) - nowMs) / 60_000;
+    return mins <= 15 && mins >= -5;
+  });
+
+  if (
+    persisted.settings.activitySensingEnabled &&
+    hasImminent &&
+    nowMs - lastActivitySampleMs >= 15_000
+  ) {
+    lastActivitySampleMs = nowMs;
+    void sampleLocalActivity().then((ctx) => {
+      activity = ctx;
+    });
+  }
+
+  const userEmails =
+    persisted.settings.mode === 'google' && persisted.googleAccounts.length > 0
+      ? persisted.googleAccounts.map((a) => a.email)
+      : [persisted.settings.userEmail];
+
+  const evalResult = evaluateSchedulerTick({
+    events: rawEvents,
+    activity,
+    learning: store.getLearning(),
+    settings: persisted.settings,
+    eventActions: persisted.eventActions,
+    lastBriefingDateKeys: persisted.lastBriefingDateKeys,
+    activeAlert,
+    nowMs,
+    userEmails
+  });
+
+  enrichedMeetings = evalResult.meetings;
+
+  // Record auto-detected missed meetings
+  for (const missed of evalResult.missedToRecord) {
+    const updatedLearning = recordMeetingOutcome(
+      store.getLearning(),
+      missed,
+      'missed',
+      missed.importance.score,
+      missed.missRisk.score,
+      nowMs
+    );
+    store.setLearning(updatedLearning);
+    store.setEventAction(missed.id, (prev) => ({ ...prev, missedRecorded: true }));
+  }
+
+  for (const id of evalResult.nextHeadsUpIds) {
+    store.setEventAction(id, (prev) => ({ ...prev, headsUpFired: true }));
+  }
+  for (const id of evalResult.nextTakeoverIds) {
+    store.setEventAction(id, (prev) => ({ ...prev, takeoverFired: true }));
+  }
+
+  // Mini-bar show/hide
+  if (evalResult.miniBarMeeting && !activeAlert) {
+    windowManager.showMiniBar();
+  } else {
+    windowManager.hideMiniBar();
+  }
+
+  // Fire alert if needed
+  if (evalResult.alertToFire) {
+    activeAlert = evalResult.alertToFire;
+    windowManager.showAlert(activeAlert.stage);
+  } else if (activeAlert && !activeAlert.isTest) {
+    const current = enrichedMeetings.find((m) => m.id === activeAlert?.meeting.id);
+    if (
+      !current ||
+      current.userAction === 'joined' ||
+      current.userAction === 'already-in' ||
+      current.userAction === 'skipped' ||
+      (current.snoozedUntil && current.snoozedUntil > nowMs) ||
+      Date.now() - Date.parse(current.endIso) > 0
+    ) {
+      activeAlert = null;
+      windowManager.hideAlert();
+    } else {
+      activeAlert = { ...activeAlert, meeting: current };
+    }
+  }
+
+  // Trigger scheduled briefing
+  if (evalResult.briefingToTrigger) {
+    const period = evalResult.briefingToTrigger.period;
+    const d = new Date(nowMs);
+    const dateKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    store.markBriefingShown(period, dateKey);
+    activeBriefing = evalResult.briefingToTrigger;
+    windowManager.showBriefing();
+  }
+
+  const nextUpcoming =
+    enrichedMeetings.find(
+      (m) =>
+        !m.isAllDay &&
+        m.userResponseStatus !== 'declined' &&
+        m.userAction !== 'skipped' &&
+        m.status !== 'ended'
+    ) ?? null;
+
+  updateTrayVisuals(nextUpcoming);
+  broadcastSnapshot();
+}
+
+function triggerTestAlert(stage: 'heads-up' | 'takeover'): void {
+  const target =
+    enrichedMeetings.find((m) => !m.isAllDay && m.status !== 'ended') ??
+    enrichedMeetings[0] ??
+    enrichEvents(
+      generateDemoEvents(Date.now(), store.getState().settings.userEmail),
+      activity,
+      store.getLearning(),
+      store.getState().settings,
+      {},
+      Date.now()
+    )[1];
+
+  if (!target) return;
+  activeAlert = {
+    meeting: target,
+    stage,
+    triggeredAt: Date.now(),
+    isTest: true
+  };
+  windowManager.showAlert(stage);
+  broadcastSnapshot();
+}
+
+function triggerManualBriefing(period?: 'morning' | 'afternoon'): void {
+  const hour = new Date().getHours();
+  const chosen = period ?? (hour < 12 ? 'morning' : 'afternoon');
+  activeBriefing = buildBriefingPayload(chosen, enrichedMeetings, Date.now());
+  windowManager.showBriefing();
+  broadcastSnapshot();
+}
+
+function resolveEventAction(eventId: string, action: 'joined' | 'already-in' | 'skipped'): void {
+  const nowMs = Date.now();
+  const meeting =
+    enrichedMeetings.find((m) => m.id === eventId) ??
+    (activeAlert?.meeting.id === eventId ? activeAlert.meeting : undefined);
+
+  if (action === 'joined' && meeting?.meetingLink?.url) {
+    void shell.openExternal(meeting.meetingLink.url);
+  } else if (action === 'joined' && meeting?.htmlLink) {
+    void shell.openExternal(meeting.htmlLink);
+  }
+
+  if (activeAlert?.isTest) {
+    activeAlert = null;
+    windowManager.hideAlert();
+    broadcastSnapshot();
+    return;
+  }
+
+  store.setEventAction(eventId, (prev) => ({
+    ...prev,
+    action,
+    snoozedUntil: undefined
+  }));
+
+  if (meeting) {
+    const updated = recordMeetingOutcome(
+      store.getLearning(),
+      meeting,
+      action,
+      meeting.importance.score,
+      meeting.missRisk.score,
+      nowMs
+    );
+    store.setLearning(updated);
+  }
+
+  if (activeAlert?.meeting.id === eventId) {
+    activeAlert = null;
+    windowManager.hideAlert();
+  }
+
+  runSchedulerTick();
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle('mp:get-snapshot', () => getSnapshot());
+
+  ipcMain.handle('mp:join-meeting', (_e, eventId: string) => {
+    resolveEventAction(eventId, 'joined');
+  });
+
+  ipcMain.handle('mp:mark-already-in', (_e, eventId: string) => {
+    resolveEventAction(eventId, 'already-in');
+  });
+
+  ipcMain.handle('mp:skip-meeting', (_e, eventId: string) => {
+    resolveEventAction(eventId, 'skipped');
+  });
+
+  ipcMain.handle('mp:snooze-meeting', (_e, eventId: string, minutes: number) => {
+    if (activeAlert?.isTest) {
+      activeAlert = null;
+      windowManager.hideAlert();
+      broadcastSnapshot();
+      return;
+    }
+    store.setEventAction(eventId, (prev) => ({
+      ...prev,
+      snoozedUntil: Date.now() + Math.max(1, minutes) * 60_000,
+      snoozeCount: prev.snoozeCount + 1
+    }));
+    if (activeAlert?.meeting.id === eventId) {
+      activeAlert = null;
+      windowManager.hideAlert();
+    }
+    runSchedulerTick();
+  });
+
+  ipcMain.handle(
+    'mp:toggle-pin',
+    (_e, kind: 'series' | 'attendee', key: string, label: string, pin: 'vip' | 'muted' | null) => {
+      const updated = togglePin(store.getLearning(), kind, key, label, pin);
+      store.setLearning(updated);
+      runSchedulerTick();
+    }
+  );
+
+  ipcMain.handle('mp:update-settings', (_e, partial: Partial<AppSettings>) => {
+    const prevMode = store.getState().settings.mode;
+    const prevCals = JSON.stringify(store.getState().settings.selectedCalendarIds);
+    const updated = store.updateSettings(partial);
+    if (typeof partial.autoLaunch === 'boolean') {
+      applyAutoLaunch(partial.autoLaunch);
+    }
+    rebuildTrayMenu();
+    if (
+      updated.mode !== prevMode ||
+      JSON.stringify(updated.selectedCalendarIds) !== prevCals
+    ) {
+      void syncCalendar();
+    } else {
+      runSchedulerTick();
+    }
+  });
+
+  ipcMain.handle('mp:sync-now', async () => {
+    await syncCalendar();
+  });
+
+  ipcMain.handle('mp:connect-google', async () => {
+    try {
+      activeAuthAbortController?.abort();
+      const controller = new AbortController();
+      activeAuthAbortController = controller;
+
+      const { clientId, clientSecret } = resolveOAuthCredentials(
+        store.getState().settings,
+        bundledOAuth
+      );
+      const { tokens, email } = await authenticateWithGoogleOAuth(
+        clientId,
+        clientSecret,
+        (url) => shell.openExternal(url),
+        controller.signal
+      );
+      if (activeAuthAbortController === controller) {
+        activeAuthAbortController = null;
+      }
+      const accountEmail = (email || store.getState().settings.userEmail || 'google-account').toLowerCase();
+      store.upsertGoogleAccount(accountEmail, tokens);
+      accountSyncErrors.set(accountEmail, null);
+      store.updateSettings({
+        mode: 'google',
+        onboardingDismissed: true,
+        userEmail: accountEmail
+      });
+      await syncCalendar();
+      return { ok: true };
+    } catch (err) {
+      activeAuthAbortController = null;
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('mp:cancel-google-auth', () => {
+    activeAuthAbortController?.abort();
+    activeAuthAbortController = null;
+  });
+
+  ipcMain.handle('mp:disconnect-google', async () => {
+    store.clearAllGoogleAccounts();
+    accountSyncErrors.clear();
+    store.updateSettings({ mode: 'demo', selectedCalendarIds: ['primary'] });
+    await syncCalendar();
+  });
+
+  ipcMain.handle('mp:remove-google-account', async (_e, email: string) => {
+    store.removeGoogleAccount(email);
+    accountSyncErrors.delete(email.toLowerCase());
+    const remaining = store.getGoogleAccounts();
+    if (remaining.length === 0) {
+      store.updateSettings({ mode: 'demo' });
+    } else if (store.getState().settings.userEmail.toLowerCase() === email.toLowerCase()) {
+      store.updateSettings({ userEmail: remaining[0].email });
+    }
+    await syncCalendar();
+  });
+
+  ipcMain.handle(
+    'mp:set-account-calendars',
+    async (_e, email: string, calendarIds: string[]) => {
+      store.setAccountSelectedCalendars(email, calendarIds);
+      await syncCalendar();
+    }
+  );
+
+  ipcMain.handle('mp:import-google-json', async () => {
+    const result = await dialog.showOpenDialog({
+      title: 'Select Google OAuth Client Credentials JSON',
+      filters: [{ name: 'JSON files', extensions: ['json'] }],
+      properties: ['openFile']
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return { ok: false, error: 'Cancelled' };
+    }
+    try {
+      const content = fs.readFileSync(result.filePaths[0], 'utf8');
+      const { clientId, clientSecret } = parseGoogleClientCredentialsJson(content);
+      store.updateSettings({
+        googleClientId: clientId,
+        googleClientSecret: clientSecret
+      });
+      broadcastSnapshot();
+      return { ok: true, clientId };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('mp:test-alert', (_e, stage: 'heads-up' | 'takeover') => {
+    triggerTestAlert(stage);
+  });
+
+  ipcMain.handle('mp:show-briefing', (_e, period?: 'morning' | 'afternoon') => {
+    triggerManualBriefing(period);
+  });
+
+  ipcMain.handle('mp:dismiss-briefing', () => {
+    activeBriefing = null;
+    windowManager.hideBriefing();
+    broadcastSnapshot();
+  });
+
+  ipcMain.handle('mp:open-dashboard', () => {
+    windowManager.openDashboard(true);
+  });
+
+  ipcMain.handle('mp:reset-learning', () => {
+    store.resetLearning();
+    runSchedulerTick();
+  });
+
+  ipcMain.handle('mp:pause-alerts', (_e, minutes: number | null) => {
+    const pausedUntil = minutes && minutes > 0 ? Date.now() + minutes * 60_000 : null;
+    store.updateSettings({ pausedUntil });
+    if (pausedUntil) {
+      activeAlert = null;
+      windowManager.hideAlert();
+    }
+    rebuildTrayMenu();
+    runSchedulerTick();
+  });
+
+  ipcMain.handle('mp:check-for-updates', async () => updater.checkForUpdates());
+
+  ipcMain.handle('mp:install-update', () => {
+    windowManager.setQuitting(true);
+    updater.quitAndInstall();
+  });
+
+  ipcMain.handle('mp:open-releases', () => {
+    void shell.openExternal(updater.getState().releasesUrl);
+  });
+}
+
+app.on('second-instance', () => {
+  windowManager?.openDashboard(true);
+});
+
+app.on('window-all-closed', () => {
+  // Keep tray app running on Windows even when dashboard is closed/hidden
+});
+
+void app.whenReady().then(async () => {
+  bundledOAuth = loadBundledOAuthConfig([
+    typeof process.resourcesPath === 'string' ? process.resourcesPath : '',
+    path.join(app.getAppPath(), 'build'),
+    app.getAppPath()
+  ]);
+
+  store = new StateStore(app.getPath('userData'), {
+    isAvailable: () => safeStorage.isEncryptionAvailable(),
+    encrypt: (plain) => safeStorage.encryptString(plain).toString('base64'),
+    decrypt: (cipher) => safeStorage.decryptString(Buffer.from(cipher, 'base64'))
+  });
+
+  windowManager = new WindowManager();
+
+  updater = new AppUpdaterController(app.getVersion(), app.isPackaged, () => {
+    rebuildTrayMenu();
+    broadcastSnapshot();
+  });
+
+  if (isSmokeTest) {
+    const rendererIndex = path.join(app.getAppPath(), 'dist-renderer', 'index.html');
+    const preloadJs = path.join(__dirname, '..', 'preload', 'index.js');
+    const iconBuf = createTrayIconPng('normal', 32);
+    const demoEvents = generateDemoEvents(Date.now(), store.getState().settings.userEmail);
+    const enriched = enrichEvents(
+      demoEvents,
+      activity,
+      store.getLearning(),
+      store.getState().settings,
+      {},
+      Date.now()
+    );
+    const ok =
+      fs.existsSync(rendererIndex) &&
+      fs.existsSync(preloadJs) &&
+      iconBuf.length > 0 &&
+      enriched.length > 0;
+    console.log(
+      JSON.stringify({
+        status: ok ? 'SMOKE_TEST_OK' : 'SMOKE_TEST_FAILED',
+        rendererIndexExists: fs.existsSync(rendererIndex),
+        preloadJsExists: fs.existsSync(preloadJs),
+        iconBytes: iconBuf.length,
+        demoMeetings: enriched.length,
+        hasBundledGoogleAuth: Boolean(bundledOAuth.clientId)
+      })
+    );
+    setTimeout(() => app.exit(ok ? 0 : 1), 300);
+    return;
+  }
+
+  registerIpcHandlers();
+
+  tray = new Tray(getTrayImage('normal'));
+  tray.on('click', () => windowManager.openDashboard(true));
+  tray.on('double-click', () => windowManager.openDashboard(true));
+  rebuildTrayMenu();
+
+  const startMinimized = process.argv.includes('--minimized');
+  windowManager.openDashboard(!startMinimized);
+
+  await syncCalendar();
+  updater.startPeriodicChecks();
+
+  // 1-second precision tick for countdowns & escalation
+  setInterval(() => {
+    runSchedulerTick();
+  }, 1000);
+
+  // 2-minute calendar background sync
+  setInterval(() => {
+    void syncCalendar();
+  }, 120_000);
+});

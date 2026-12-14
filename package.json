@@ -1,0 +1,96 @@
+{
+  "name": "meeting-pulse",
+  "version": "1.0.0",
+  "description": "Windows adaptive Google Workspace calendar overview, countdown mini-bar, and unmissable meeting alerts.",
+  "author": "MeetingPulse",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hsimilli/meeting-pulse.git"
+  },
+  "main": "dist-electron/main/index.js",
+  "scripts": {
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build": "npm run build:renderer && npm run build:electron",
+    "prepare:release": "node scripts/prepare-release.js",
+    "dist": "node scripts/prepare-release.js && npm run build && electron-builder --win",
+    "dist:portable": "node scripts/prepare-release.js && npm run build && electron-builder --win portable",
+    "release": "powershell -ExecutionPolicy Bypass -File scripts/publish-release.ps1",
+    "start": "electron .",
+    "dev:renderer": "vite",
+    "test": "vitest run"
+  },
+  "build": {
+    "appId": "com.meetingpulse.desktop",
+    "productName": "MeetingPulse",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist-electron/**/*",
+      "dist-renderer/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/oauth.config.json",
+        "to": "oauth.config.json"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "verifyUpdateCodeSignature": false
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "hsimilli",
+        "repo": "meeting-pulse",
+        "releaseType": "release"
+      }
+    ],
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "MeetingPulse",
+      "artifactName": "MeetingPulse-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "MeetingPulse-${version}-Portable.exe"
+    }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^33.2.1",
+    "electron-builder": "^26.18.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "vitest": "^2.1.8"
+  }
+}

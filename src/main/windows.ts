@@ -1,0 +1,313 @@
+import { app, BrowserWindow, nativeImage, screen } from 'electron';
+import * as path from 'path';
+import { createTrayIconPng } from './pngIcon';
+
+export class WindowManager {
+  private dashboardWin: BrowserWindow | null = null;
+  private miniBarWin: BrowserWindow | null = null;
+  private alertWin: BrowserWindow | null = null;
+  private scrimWins: BrowserWindow[] = [];
+  private briefingWin: BrowserWindow | null = null;
+  private isQuitting = false;
+
+  setQuitting(val: boolean): void {
+    this.isQuitting = val;
+  }
+
+  private getPreloadPath(): string {
+    return path.join(__dirname, '..', 'preload', 'index.js');
+  }
+
+  private loadRoute(win: BrowserWindow, hashRoute: string): void {
+    const devUrl = process.env.VITE_DEV_SERVER_URL;
+    if (devUrl) {
+      void win.loadURL(`${devUrl}#/${hashRoute}`);
+      return;
+    }
+    const indexPath = path.join(app.getAppPath(), 'dist-renderer', 'index.html');
+    void win.loadFile(indexPath, { hash: `/${hashRoute}` });
+  }
+
+  openDashboard(show = true): BrowserWindow {
+    if (this.dashboardWin && !this.dashboardWin.isDestroyed()) {
+      if (show) {
+        if (this.dashboardWin.isMinimized()) this.dashboardWin.restore();
+        this.dashboardWin.show();
+        this.dashboardWin.focus();
+      }
+      return this.dashboardWin;
+    }
+
+    const win = new BrowserWindow({
+      width: 1120,
+      height: 760,
+      minWidth: 880,
+      minHeight: 620,
+      show: false,
+      title: 'MeetingPulse',
+      icon: nativeImage.createFromBuffer(createTrayIconPng('normal', 64)),
+      backgroundColor: '#0b101b',
+      autoHideMenuBar: true,
+      webPreferences: {
+        preload: this.getPreloadPath(),
+        contextIsolation: true,
+        nodeIntegration: false
+      }
+    });
+
+    win.on('close', (e) => {
+      if (!this.isQuitting) {
+        e.preventDefault();
+        win.hide();
+      }
+    });
+
+    win.once('ready-to-show', () => {
+      if (show && !win.isDestroyed()) {
+        win.show();
+      }
+    });
+
+    this.loadRoute(win, 'dashboard');
+    this.dashboardWin = win;
+    return win;
+  }
+
+  showMiniBar(): void {
+    const workArea = screen.getPrimaryDisplay().workArea;
+    const width = 440;
+    const height = 50;
+    const x = Math.round(workArea.x + (workArea.width - width) / 2);
+    const y = workArea.y + 8;
+
+    if (this.miniBarWin && !this.miniBarWin.isDestroyed()) {
+      this.miniBarWin.setBounds({ x, y, width, height });
+      this.miniBarWin.setAlwaysOnTop(true, 'screen-saver');
+      if (!this.miniBarWin.isVisible()) {
+        this.miniBarWin.showInactive();
+      }
+      return;
+    }
+
+    const win = new BrowserWindow({
+      width,
+      height,
+      x,
+      y,
+      frame: false,
+      transparent: true,
+      resizable: false,
+      movable: true,
+      minimizable: false,
+      maximizable: false,
+      skipTaskbar: true,
+      focusable: true,
+      show: false,
+      alwaysOnTop: true,
+      webPreferences: {
+        preload: this.getPreloadPath(),
+        contextIsolation: true,
+        nodeIntegration: false
+      }
+    });
+
+    win.setAlwaysOnTop(true, 'screen-saver');
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    win.once('ready-to-show', () => {
+      if (!win.isDestroyed()) {
+        win.showInactive();
+      }
+    });
+    this.loadRoute(win, 'minibar');
+    this.miniBarWin = win;
+  }
+
+  hideMiniBar(): void {
+    if (this.miniBarWin && !this.miniBarWin.isDestroyed() && this.miniBarWin.isVisible()) {
+      this.miniBarWin.hide();
+    }
+  }
+
+  showAlert(stage: 'heads-up' | 'takeover'): void {
+    const primary = screen.getPrimaryDisplay();
+
+    if (stage === 'heads-up') {
+      this.closeScrims();
+      const width = 430;
+      const height = 248;
+      const x = primary.workArea.x + primary.workArea.width - width - 18;
+      const y = primary.workArea.y + 18;
+
+      if (this.alertWin && !this.alertWin.isDestroyed()) {
+        this.alertWin.setIgnoreMouseEvents(false);
+        this.alertWin.setBounds({ x, y, width, height });
+        this.alertWin.setAlwaysOnTop(true, 'screen-saver');
+        this.alertWin.showInactive();
+        return;
+      }
+
+      const win = new BrowserWindow({
+        width,
+        height,
+        x,
+        y,
+        frame: false,
+        transparent: true,
+        resizable: false,
+        skipTaskbar: true,
+        show: false,
+        alwaysOnTop: true,
+        webPreferences: {
+          preload: this.getPreloadPath(),
+          contextIsolation: true,
+          nodeIntegration: false
+        }
+      });
+
+      win.setAlwaysOnTop(true, 'screen-saver');
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      win.once('ready-to-show', () => {
+        if (!win.isDestroyed()) {
+          win.showInactive();
+        }
+      });
+      this.loadRoute(win, 'alert');
+      this.alertWin = win;
+      return;
+    }
+
+    // Takeover: cover entire primary display bounds (unmissable!) + dim secondary displays
+    const bounds = primary.bounds;
+    if (this.alertWin && !this.alertWin.isDestroyed()) {
+      this.alertWin.setBounds(bounds);
+      this.alertWin.setAlwaysOnTop(true, 'screen-saver');
+      this.alertWin.show();
+      this.alertWin.focus();
+    } else {
+      const win = new BrowserWindow({
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+        frame: false,
+        transparent: true,
+        resizable: false,
+        movable: false,
+        skipTaskbar: true,
+        show: false,
+        alwaysOnTop: true,
+        webPreferences: {
+          preload: this.getPreloadPath(),
+          contextIsolation: true,
+          nodeIntegration: false
+        }
+      });
+
+      win.setAlwaysOnTop(true, 'screen-saver');
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      win.once('ready-to-show', () => {
+        if (!win.isDestroyed()) {
+          win.show();
+          win.focus();
+        }
+      });
+      this.loadRoute(win, 'alert');
+      this.alertWin = win;
+    }
+
+    // Add translucent dimmers on secondary monitors so user doesn't miss it on multi-monitor setups
+    this.closeScrims();
+    for (const disp of screen.getAllDisplays()) {
+      if (disp.id === primary.id) continue;
+      const scrim = new BrowserWindow({
+        x: disp.bounds.x,
+        y: disp.bounds.y,
+        width: disp.bounds.width,
+        height: disp.bounds.height,
+        frame: false,
+        transparent: true,
+        resizable: false,
+        skipTaskbar: true,
+        focusable: false,
+        alwaysOnTop: true,
+        backgroundColor: '#99050914'
+      });
+      scrim.setAlwaysOnTop(true, 'screen-saver');
+      scrim.setIgnoreMouseEvents(true);
+      this.scrimWins.push(scrim);
+    }
+  }
+
+  hideAlert(): void {
+    this.closeScrims();
+    if (this.alertWin && !this.alertWin.isDestroyed()) {
+      this.alertWin.close();
+      this.alertWin = null;
+    }
+  }
+
+  private closeScrims(): void {
+    for (const s of this.scrimWins) {
+      if (!s.isDestroyed()) s.close();
+    }
+    this.scrimWins = [];
+  }
+
+  showBriefing(): void {
+    const workArea = screen.getPrimaryDisplay().workArea;
+    const width = 580;
+    const height = 660;
+    const x = Math.round(workArea.x + (workArea.width - width) / 2);
+    const y = Math.round(workArea.y + (workArea.height - height) / 2);
+
+    if (this.briefingWin && !this.briefingWin.isDestroyed()) {
+      this.briefingWin.setBounds({ x, y, width, height });
+      this.briefingWin.show();
+      this.briefingWin.focus();
+      return;
+    }
+
+    const win = new BrowserWindow({
+      width,
+      height,
+      x,
+      y,
+      frame: false,
+      transparent: true,
+      resizable: false,
+      skipTaskbar: true,
+      show: false,
+      alwaysOnTop: true,
+      webPreferences: {
+        preload: this.getPreloadPath(),
+        contextIsolation: true,
+        nodeIntegration: false
+      }
+    });
+
+    win.setAlwaysOnTop(true, 'floating');
+    win.once('ready-to-show', () => {
+      if (!win.isDestroyed()) {
+        win.show();
+        win.focus();
+      }
+    });
+    this.loadRoute(win, 'briefing');
+    this.briefingWin = win;
+  }
+
+  hideBriefing(): void {
+    if (this.briefingWin && !this.briefingWin.isDestroyed()) {
+      this.briefingWin.hide();
+    }
+  }
+
+  getAllWindows(): BrowserWindow[] {
+    return [
+      this.dashboardWin,
+      this.miniBarWin,
+      this.alertWin,
+      this.briefingWin
+    ].filter((w): w is BrowserWindow => Boolean(w && !w.isDestroyed()));
+  }
+}
