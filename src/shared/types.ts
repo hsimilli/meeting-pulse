@@ -132,6 +132,18 @@ export interface LearningState {
   history: JoinHistoryEntry[];
 }
 
+export type MobilePushMode = 'always' | 'away-or-high-risk' | 'takeover-only';
+
+export interface MobilePushSettings {
+  enabled: boolean;
+  serverUrl: string;
+  topic: string;
+  authToken: string;
+  mode: MobilePushMode;
+  sendBriefings: boolean;
+  awayThresholdSeconds: number;
+}
+
 export interface AppSettings {
   mode: 'demo' | 'google';
   googleClientId: string;
@@ -152,6 +164,7 @@ export interface AppSettings {
   afternoonBriefingEnabled: boolean;
   pausedUntil: number | null;
   onboardingDismissed: boolean;
+  mobilePush: MobilePushSettings;
 }
 
 export interface AlertPayload {
@@ -230,6 +243,7 @@ export interface AppSnapshot {
   activeAlert: AlertPayload | null;
   briefing: BriefingPayload | null;
   updateState: UpdateState;
+  mobileAppUrl: string;
 }
 
 export interface OAuthTokens {
@@ -273,6 +287,8 @@ export interface MeetingPulseAPI {
   checkForUpdates: () => Promise<UpdateState>;
   installUpdate: () => Promise<void>;
   openReleasesPage: () => Promise<void>;
+  sendTestMobilePush: () => Promise<{ ok: boolean; error?: string }>;
+  regenerateMobileTopic: () => Promise<string>;
 }
 
 declare global {

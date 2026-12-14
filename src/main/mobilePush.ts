@@ -1,0 +1,214 @@
+import {
+  ActivityContext,
+  BriefingPayload,
+  EnrichedMeeting,
+  MobilePushSettings
+} from '../shared/types';
+
+export const DEFAULT_MOBILE_APP_URL = 'https://hsimilli.github.io/meeting-pulse/';
+
+export function shouldSendMobilePush(
+  settings: MobilePushSettings,
+  stage: 'heads-up' | 'takeover',
+  meeting: EnrichedMeeting,
+  activity: ActivityContext
+): boolean {
+  if (!settings.enabled || !settings.topic.trim()) {
+    return false;
+  }
+  if (meeting.importance.pinned === 'muted') {
+    return false;
+  }
+
+  switch (settings.mode) {
+    case 'always':
+      return true;
+    case 'takeover-only':
+      return stage === 'takeover';
+    case 'away-or-high-risk':
+    default:
+      return (
+        stage === 'takeover' ||
+        activity.idleSeconds >= settings.awayThresholdSeconds ||
+        meeting.missRisk.level === 'high' ||
+        meeting.importance.tier === 'vip'
+      );
+  }
+}
+
+function normalizeBaseUrl(serverUrl: string): string {
+  const cleaned = (serverUrl || 'https://ntfy.sh').trim().replace(/\/+$/, '');
+  return cleaned || 'https://ntfy.sh';
+}
+
+export function buildNtfyAlertRequest(
+  settings: MobilePushSettings,
+  stage: 'heads-up' | 'takeover',
+  meeting: EnrichedMeeting,
+  mobileAppUrl = DEFAULT_MOBILE_APP_URL,
+  nowMs = Date.now()
+): {
+  url: string;
+  headers: Record<string, string>;
+  body: string;
+} {
+  const baseUrl = normalizeBaseUrl(settings.serverUrl);
+  const topic = encodeURIComponent(settings.topic.trim());
+  const minsLeft = Math.max(0, Math.round((Date.parse(meeting.startIso) - nowMs) / 60_000));
+
+  const title =
+    stage === 'takeover'
+      ? `STARTING NOW: ${meeting.title}`
+      : minsLeft <= 1
+        ? `Starting in 1m: ${meeting.title}`
+        : `In ${minsLeft}m: ${meeting.title}`;
+
+  const timeLabel = new Date(meeting.startIso).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+
+  const reasonSummary = [...meeting.importance.reasons, ...meeting.missRisk.reasons]
+    .slice(0, 3)
+    .join(' · ');
+
+  const bodyLines = [
+    `${timeLabel}${meeting.calendarName ? ` (${meeting.calendarName})` : ''} · Importance ${meeting.importance.score} · Miss risk ${meeting.missRisk.level.toUpperCase()}`
+  ];
+  if (reasonSummary) bodyLines.push(reasonSummary);
+
+  const actions: string[] = [];
+  if (meeting.meetingLink?.url) {
+    actions.push(`view, Join Meeting, ${meeting.meetingLink.url}, clear=true`);
+  }
+  actions.push(`view, Open Mobile App, ${mobileAppUrl}`);
+
+  const headers: Record<string, string> = {
+    Title: title.slice(0, 120),
+    Priority: stage === 'takeover' ? '5' : '4',
+    Tags: stage === 'takeover' ? 'rotating_light,calendar' : 'alarm_clock,calendar',
+    Click: meeting.meetingLink?.url || mobileAppUrl,
+    Actions: actions.join('; ')
+  };
+
+  if (settings.authToken.trim()) {
+    headers.Authorization = `Bearer ${settings.authToken.trim()}`;
+  }
+
+  return {
+    url: `${baseUrl}/${topic}`,
+    headers,
+    body: bodyLines.join('\n')
+  };
+}
+
+async function postToNtfy(
+  url: string,
+  headers: Record<string, string>,
+  body: string
+): Promise<{ ok: boolean; error?: string }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers,
+      body,
+      signal: controller.signal
+    });
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => '');
+      return { ok: false, error: `Push failed (${resp.status}): ${text || resp.statusText}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err)
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function sendMobileAlertPush(
+  settings: MobilePushSettings,
+  stage: 'heads-up' | 'takeover',
+  meeting: EnrichedMeeting,
+  mobileAppUrl = DEFAULT_MOBILE_APP_URL
+): Promise<{ ok: boolean; error?: string }> {
+  if (!settings.enabled || !settings.topic.trim()) {
+    return { ok: false, error: 'Mobile push alerts are disabled or missing topic.' };
+  }
+  const req = buildNtfyAlertRequest(settings, stage, meeting, mobileAppUrl);
+  return postToNtfy(req.url, req.headers, req.body);
+}
+
+export async function sendMobileBriefingPush(
+  settings: MobilePushSettings,
+  briefing: BriefingPayload,
+  mobileAppUrl = DEFAULT_MOBILE_APP_URL
+): Promise<{ ok: boolean; error?: string }> {
+  if (!settings.enabled || !settings.sendBriefings || !settings.topic.trim()) {
+    return { ok: false, error: 'Briefing push skipped.' };
+  }
+  const baseUrl = normalizeBaseUrl(settings.serverUrl);
+  const topic = encodeURIComponent(settings.topic.trim());
+  const label = briefing.period === 'morning' ? 'Morning Briefing' : 'Afternoon Check-In';
+
+  const topMeetings = briefing.meetings
+    .filter((m) => m.importance.pinned !== 'muted' && m.userAction !== 'skipped')
+    .slice(0, 4)
+    .map((m) => {
+      const t = new Date(m.startIso).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+      return `• ${t} ${m.title}`;
+    });
+
+  const body = [
+    `${briefing.stats.total} meetings (${briefing.stats.highImportance} high-priority, ${briefing.stats.highRisk} high-risk)`,
+    `Next focus: ${briefing.stats.nextFreeWindowLabel}`,
+    ...topMeetings
+  ].join('\n');
+
+  const headers: Record<string, string> = {
+    Title: `MeetingPulse ${label}`,
+    Priority: '3',
+    Tags: 'calendar,spiral_notepad',
+    Click: mobileAppUrl,
+    Actions: `view, Open Mobile App, ${mobileAppUrl}`
+  };
+  if (settings.authToken.trim()) {
+    headers.Authorization = `Bearer ${settings.authToken.trim()}`;
+  }
+
+  return postToNtfy(`${baseUrl}/${topic}`, headers, body);
+}
+
+export async function sendTestMobilePush(
+  settings: MobilePushSettings,
+  mobileAppUrl = DEFAULT_MOBILE_APP_URL
+): Promise<{ ok: boolean; error?: string }> {
+  if (!settings.topic.trim()) {
+    return { ok: false, error: 'Topic is required.' };
+  }
+  const baseUrl = normalizeBaseUrl(settings.serverUrl);
+  const topic = encodeURIComponent(settings.topic.trim());
+  const headers: Record<string, string> = {
+    Title: 'MeetingPulse Test Alert',
+    Priority: '4',
+    Tags: 'bell,calendar',
+    Click: mobileAppUrl,
+    Actions: `view, Open Mobile App, ${mobileAppUrl}`
+  };
+  if (settings.authToken.trim()) {
+    headers.Authorization = `Bearer ${settings.authToken.trim()}`;
+  }
+  return postToNtfy(
+    `${baseUrl}/${topic}`,
+    headers,
+    'Your phone is paired! MeetingPulse will ping here when a meeting is starting or you are away from your laptop.'
+  );
+}

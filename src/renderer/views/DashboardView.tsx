@@ -13,13 +13,15 @@ import {
   Settings,
   ShieldAlert,
   SkipForward,
+  Smartphone,
   Sparkles,
   Star,
   VolumeX,
   Zap
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import { useEffect, useState } from 'react';
-import { AppSnapshot, EnrichedMeeting } from '../../shared/types';
+import { AppSnapshot, EnrichedMeeting, MobilePushMode } from '../../shared/types';
 import {
   formatCountdown,
   formatProviderName,
@@ -32,7 +34,7 @@ interface Props {
   snapshot: AppSnapshot;
 }
 
-type Tab = 'today' | 'learning' | 'google' | 'settings';
+type Tab = 'today' | 'learning' | 'google' | 'mobile' | 'settings';
 
 export function DashboardView({ snapshot }: Props) {
   const [tab, setTab] = useState<Tab>('today');
@@ -42,6 +44,10 @@ export function DashboardView({ snapshot }: Props) {
   const [clientSecretDraft, setClientSecretDraft] = useState(snapshot.settings.googleClientSecret);
   const [googleStatusMsg, setGoogleStatusMsg] = useState<string | null>(null);
   const [connectingGoogle, setConnectingGoogle] = useState(false);
+  const [mobileAppQr, setMobileAppQr] = useState<string>('');
+  const [ntfyQr, setNtfyQr] = useState<string>('');
+  const [mobilePushMsg, setMobilePushMsg] = useState<string | null>(null);
+  const [sendingTestPush, setSendingTestPush] = useState(false);
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 1000);
@@ -63,8 +69,44 @@ export function DashboardView({ snapshot }: Props) {
     googleConnected,
     hasBundledGoogleAuth,
     oauthCredentialSource,
-    updateState
+    updateState,
+    mobileAppUrl
   } = snapshot;
+
+  const mobilePush = settings.mobilePush;
+
+  useEffect(() => {
+    let active = true;
+    void QRCode.toDataURL(mobileAppUrl, {
+      width: 170,
+      margin: 1,
+      color: { dark: '#0f172a', light: '#ffffff' }
+    }).then((url) => {
+      if (active) setMobileAppQr(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [mobileAppUrl]);
+
+  useEffect(() => {
+    let active = true;
+    const rawHost = (mobilePush.serverUrl || 'https://ntfy.sh')
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/+$/, '');
+    const deepLink = `ntfy://${rawHost}/${encodeURIComponent(mobilePush.topic)}`;
+    void QRCode.toDataURL(deepLink, {
+      width: 170,
+      margin: 1,
+      color: { dark: '#0f172a', light: '#ffffff' }
+    }).then((url) => {
+      if (active) setNtfyQr(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [mobilePush.serverUrl, mobilePush.topic]);
 
   const isPaused = Boolean(settings.pausedUntil && settings.pausedUntil > nowMs);
   const nextMeeting = getNextActionableMeeting(meetings);
@@ -173,6 +215,18 @@ export function DashboardView({ snapshot }: Props) {
             )}
           </button>
           <button
+            className={`nav-item ${tab === 'mobile' ? 'active' : ''}`}
+            onClick={() => setTab('mobile')}
+          >
+            <Smartphone size={16} />
+            <span style={{ flex: 1 }}>Mobile Companion</span>
+            {mobilePush.enabled && (
+              <span className="badge badge-risk-low" style={{ fontSize: 10, padding: '1px 6px' }}>
+                Push On
+              </span>
+            )}
+          </button>
+          <button
             className={`nav-item ${tab === 'settings' ? 'active' : ''}`}
             onClick={() => setTab('settings')}
           >
@@ -216,6 +270,7 @@ export function DashboardView({ snapshot }: Props) {
               {tab === 'today' && 'Schedule & Risk Overview'}
               {tab === 'learning' && 'Local Learning & Lateness Patterns'}
               {tab === 'google' && 'Google Accounts & Calendar Selection'}
+              {tab === 'mobile' && 'iPhone & Android Mobile Companion'}
               {tab === 'settings' && 'Escalation, Briefing & Windows Settings'}
             </h2>
             {syncStatus.error && (
@@ -923,6 +978,218 @@ export function DashboardView({ snapshot }: Props) {
             </>
           )}
 
+          {tab === 'mobile' && (
+            <div className="grid-2">
+              <div className="card">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                  <Smartphone size={17} color="#93c5fd" />
+                  <h3 style={{ fontSize: 15, fontWeight: 700 }}>Mobile Web App (iPhone &amp; Android)</h3>
+                </div>
+                <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 14 }}>
+                  Open this URL on your phone and add it to your Home Screen for a live meeting countdown, 1-tap Join, and schedule overview anywhere.
+                </p>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 16,
+                    padding: 14,
+                    borderRadius: 12,
+                    background: 'var(--bg-base)',
+                    border: '1px solid var(--border)',
+                    marginBottom: 14
+                  }}
+                >
+                  {mobileAppQr && (
+                    <img
+                      src={mobileAppQr}
+                      alt="Mobile App QR Code"
+                      style={{ width: 128, height: 128, borderRadius: 8, flexShrink: 0 }}
+                    />
+                  )}
+                  <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: '#93c5fd', wordBreak: 'break-all' }}>
+                      {mobileAppUrl}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                      <strong>iPhone (Safari):</strong> Tap Share → <em>Add to Home Screen</em>
+                      <br />
+                      <strong>Android (Chrome):</strong> Tap Menu → <em>Install app</em>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="card">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <Bell size={17} color="#6ee7b7" />
+                    <h3 style={{ fontSize: 15, fontWeight: 700 }}>Instant Phone Push Alerts (ntfy)</h3>
+                  </div>
+                  <button
+                    className={`switch ${mobilePush.enabled ? 'on' : ''}`}
+                    onClick={() =>
+                      void window.meetingPulse.updateSettings({
+                        mobilePush: { ...mobilePush, enabled: !mobilePush.enabled }
+                      })
+                    }
+                  />
+                </div>
+                <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 12 }}>
+                  When your laptop detects you&apos;re away or a critical meeting is starting, it pushes an instant notification with a 1-tap <strong>Join Meeting</strong> button to your phone via the free open-source <strong>ntfy</strong> app (iOS &amp; Android).
+                </p>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 16,
+                    padding: 14,
+                    borderRadius: 12,
+                    background: 'var(--bg-base)',
+                    border: '1px solid var(--border)',
+                    marginBottom: 14
+                  }}
+                >
+                  {ntfyQr && (
+                    <img
+                      src={ntfyQr}
+                      alt="ntfy Topic QR Code"
+                      style={{ width: 128, height: 128, borderRadius: 8, flexShrink: 0 }}
+                    />
+                  )}
+                  <div style={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      1. Install <strong>ntfy</strong> on iOS App Store / Google Play
+                      <br />
+                      2. Tap <strong>+</strong> and scan this QR code (or enter topic):
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <code
+                        style={{
+                          fontSize: 12,
+                          padding: '4px 8px',
+                          borderRadius: 6,
+                          background: 'var(--bg-elevated)',
+                          border: '1px solid var(--border)',
+                          color: '#f8fafc',
+                          flex: 1,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis'
+                        }}
+                      >
+                        {mobilePush.topic}
+                      </code>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => void window.meetingPulse.regenerateMobileTopic()}
+                        title="Generate a new private topic"
+                      >
+                        <RefreshCw size={12} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="field-group">
+                  <label className="field-label">When to Ping Your Phone</label>
+                  <select
+                    className="input"
+                    value={mobilePush.mode}
+                    onChange={(e) =>
+                      void window.meetingPulse.updateSettings({
+                        mobilePush: { ...mobilePush, mode: e.target.value as MobilePushMode }
+                      })
+                    }
+                  >
+                    <option value="away-or-high-risk">
+                      When away from laptop, high miss-risk, VIP, or 1m takeover (Recommended)
+                    </option>
+                    <option value="always">Always on every heads-up &amp; takeover</option>
+                    <option value="takeover-only">Only at 1-minute takeover</option>
+                  </select>
+                </div>
+
+                <div className="toggle-row">
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>Send Twice-Daily Briefings to Phone</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      Morning &amp; afternoon schedule summary push
+                    </div>
+                  </div>
+                  <button
+                    className={`switch ${mobilePush.sendBriefings ? 'on' : ''}`}
+                    onClick={() =>
+                      void window.meetingPulse.updateSettings({
+                        mobilePush: { ...mobilePush, sendBriefings: !mobilePush.sendBriefings }
+                      })
+                    }
+                  />
+                </div>
+
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 12 }}>
+                  <button
+                    className="btn btn-primary btn-sm"
+                    disabled={sendingTestPush}
+                    onClick={async () => {
+                      setSendingTestPush(true);
+                      setMobilePushMsg('Sending test push to ntfy...');
+                      const res = await window.meetingPulse.sendTestMobilePush();
+                      setSendingTestPush(false);
+                      setMobilePushMsg(
+                        res.ok
+                          ? 'Sent! Check your phone notification.'
+                          : `Push error: ${res.error}`
+                      );
+                    }}
+                  >
+                    <Bell size={13} />
+                    {sendingTestPush ? 'Sending...' : 'Send Test Phone Alert'}
+                  </button>
+                  {mobilePushMsg && (
+                    <span style={{ fontSize: 12, color: '#93c5fd' }}>{mobilePushMsg}</span>
+                  )}
+                </div>
+
+                <details style={{ marginTop: 14, fontSize: 12, color: 'var(--text-secondary)' }}>
+                  <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
+                    Custom ntfy Server / Auth Token (Optional)
+                  </summary>
+                  <div style={{ marginTop: 10 }}>
+                    <div className="field-group">
+                      <label className="field-label">ntfy Server URL</label>
+                      <input
+                        className="input"
+                        value={mobilePush.serverUrl}
+                        onChange={(e) =>
+                          void window.meetingPulse.updateSettings({
+                            mobilePush: { ...mobilePush, serverUrl: e.target.value }
+                          })
+                        }
+                        placeholder="https://ntfy.sh"
+                      />
+                    </div>
+                    <div className="field-group" style={{ marginBottom: 0 }}>
+                      <label className="field-label">Access Token (if private server)</label>
+                      <input
+                        className="input"
+                        type="password"
+                        value={mobilePush.authToken}
+                        onChange={(e) =>
+                          void window.meetingPulse.updateSettings({
+                            mobilePush: { ...mobilePush, authToken: e.target.value }
+                          })
+                        }
+                        placeholder="tk_..."
+                      />
+                    </div>
+                  </div>
+                </details>
+              </div>
+            </div>
+          )}
+
           {tab === 'settings' && (
             <div className="grid-2">
               <div className="card">
@@ -1198,23 +1465,33 @@ function MeetingRow({
   onTogglePin: (pin: 'vip' | 'muted') => void;
 }) {
   const countdown = formatCountdown(meeting.startIso, nowMs);
+  const isMuted = meeting.importance.pinned === 'muted';
   const isDone = meeting.status === 'ended' || meeting.userAction === 'joined' || meeting.userAction === 'already-in';
 
   return (
-    <div className={`meeting-row ${meeting.userAction === 'skipped' ? 'is-skipped' : ''}`}>
+    <div className={`meeting-row ${meeting.userAction === 'skipped' || isMuted ? 'is-skipped' : ''}`}>
       <div className="meeting-row-top">
         <div style={{ minWidth: 0, flex: 1, cursor: 'pointer' }} onClick={onToggleExpand}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
             <span style={{ fontSize: 12.5, fontWeight: 600, color: '#93c5fd' }}>
               {formatTimeRange(meeting.startIso, meeting.endIso)}
             </span>
-            <span className={`badge badge-${meeting.importance.tier}`}>
-              {meeting.importance.tier === 'vip' && <Star size={10} />}
-              Imp {meeting.importance.score}
-            </span>
-            <span className={`badge badge-risk-${meeting.missRisk.level}`}>
-              Risk {meeting.missRisk.score}
-            </span>
+            {isMuted ? (
+              <span className="badge badge-low">
+                <VolumeX size={10} />
+                Muted
+              </span>
+            ) : (
+              <>
+                <span className={`badge badge-${meeting.importance.tier}`}>
+                  {meeting.importance.tier === 'vip' && <Star size={10} />}
+                  Imp {meeting.importance.score}
+                </span>
+                <span className={`badge badge-risk-${meeting.missRisk.level}`}>
+                  Risk {meeting.missRisk.score}
+                </span>
+              </>
+            )}
             {meeting.calendarName && (
               <span
                 className="badge badge-normal"
@@ -1255,15 +1532,21 @@ function MeetingRow({
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <button
             className={`btn btn-sm ${meeting.importance.pinned === 'vip' ? 'btn-primary' : 'btn-ghost'}`}
-            title="Pin series as VIP"
-            onClick={() => onTogglePin('vip')}
+            title={meeting.importance.pinned === 'vip' ? 'Remove VIP pin' : 'Pin series as VIP'}
+            onClick={(e) => {
+              e.stopPropagation();
+              onTogglePin('vip');
+            }}
           >
             <Star size={13} />
           </button>
           <button
             className={`btn btn-sm ${meeting.importance.pinned === 'muted' ? 'btn-danger' : 'btn-ghost'}`}
-            title="Mute / low-priority series"
-            onClick={() => onTogglePin('muted')}
+            title={meeting.importance.pinned === 'muted' ? 'Unmute series' : 'Mute series (suppress all alerts)'}
+            onClick={(e) => {
+              e.stopPropagation();
+              onTogglePin('muted');
+            }}
           >
             <VolumeX size={13} />
           </button>
@@ -1271,7 +1554,10 @@ function MeetingRow({
             <button
               className="btn btn-ghost btn-sm"
               title="Skip meeting"
-              onClick={() => void window.meetingPulse.skipMeeting(meeting.id)}
+              onClick={(e) => {
+                e.stopPropagation();
+                void window.meetingPulse.skipMeeting(meeting.id);
+              }}
             >
               <SkipForward size={13} />
             </button>
@@ -1279,7 +1565,10 @@ function MeetingRow({
           {meeting.meetingLink && (
             <button
               className="btn btn-secondary btn-sm"
-              onClick={() => void window.meetingPulse.joinMeeting(meeting.id)}
+              onClick={(e) => {
+                e.stopPropagation();
+                void window.meetingPulse.joinMeeting(meeting.id);
+              }}
             >
               Join
               <ExternalLink size={12} />

@@ -188,4 +188,37 @@ describe('learning engine', () => {
     );
     expect(resPersonal.reasons).not.toContain('External participants');
   });
+
+  it('forces score 0 on muted high-importance meetings and preserves mute pin on all-day/free events', () => {
+    let learning = createDefaultLearningState(false);
+
+    const vip1on1 = makeEvent({
+      id: 'vip-to-mute',
+      title: 'Client Escalation 1:1',
+      organizerEmail: 'me@company.com',
+      attendees: [
+        { email: 'me@company.com', self: true, organizer: true, responseStatus: 'accepted' },
+        { email: 'buyer@external.io', responseStatus: 'accepted' }
+      ]
+    });
+
+    const freeBlock = makeEvent({
+      id: 'free-block',
+      title: 'Lunch Hold',
+      transparency: 'transparent',
+      isAllDay: false
+    });
+
+    learning = togglePin(learning, 'series', normalizeSeriesKey(vip1on1), vip1on1.title, 'muted');
+    learning = togglePin(learning, 'series', normalizeSeriesKey(freeBlock), freeBlock.title, 'muted');
+
+    const mutedVip = scoreImportance(vip1on1, 'me@company.com', learning);
+    expect(mutedVip.score).toBe(0);
+    expect(mutedVip.tier).toBe('low');
+    expect(mutedVip.pinned).toBe('muted');
+
+    const mutedFree = scoreImportance(freeBlock, 'me@company.com', learning);
+    expect(mutedFree.score).toBe(0);
+    expect(mutedFree.pinned).toBe('muted');
+  });
 });

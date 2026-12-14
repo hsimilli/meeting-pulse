@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { normalizeSeriesKey, togglePin } from '../src/main/learning';
 import { evaluateSchedulerTick } from '../src/main/scheduler';
 import { createDefaultLearningState, createDefaultSettings } from '../src/main/store';
 import { ActivityContext, CalendarEvent } from '../src/shared/types';
@@ -159,5 +160,55 @@ describe('scheduler escalation & briefings', () => {
       nowMs: morningMs
     });
     expect(resAlreadyShown.briefingToTrigger).toBeNull();
+  });
+
+  it('completely suppresses muted meetings from mini-bar, alerts, and missed tracking', () => {
+    const startMs = new Date(2026, 11, 14, 15, 0, 0).getTime();
+    const settings = { ...createDefaultSettings(), adaptiveEscalation: false };
+    const ev = makeMeeting(startMs, { id: 'muted-sync', title: 'Noisy Daily' });
+    const learning = togglePin(
+      createDefaultLearningState(false),
+      'series',
+      normalizeSeriesKey(ev),
+      ev.title,
+      'muted'
+    );
+
+    const atHeadsUp = evaluateSchedulerTick({
+      events: [ev],
+      activity: { ...neutralActivity, updatedAt: startMs - 2 * 60_000 },
+      learning,
+      settings,
+      eventActions: {},
+      lastBriefingDateKeys: {},
+      activeAlert: null,
+      nowMs: startMs - 2 * 60_000
+    });
+    expect(atHeadsUp.miniBarMeeting).toBeNull();
+    expect(atHeadsUp.alertToFire).toBeNull();
+
+    const atTakeover = evaluateSchedulerTick({
+      events: [ev],
+      activity: { ...neutralActivity, updatedAt: startMs - 30_000 },
+      learning,
+      settings,
+      eventActions: {},
+      lastBriefingDateKeys: {},
+      activeAlert: null,
+      nowMs: startMs - 30_000
+    });
+    expect(atTakeover.alertToFire).toBeNull();
+
+    const afterStart = evaluateSchedulerTick({
+      events: [ev],
+      activity: { ...neutralActivity, updatedAt: startMs + 6 * 60_000 },
+      learning,
+      settings,
+      eventActions: {},
+      lastBriefingDateKeys: {},
+      activeAlert: null,
+      nowMs: startMs + 6 * 60_000
+    });
+    expect(afterStart.missedToRecord).toHaveLength(0);
   });
 });

@@ -1,0 +1,824 @@
+import {
+  Bell,
+  Brain,
+  Calendar,
+  CheckCircle2,
+  Coffee,
+  ExternalLink,
+  RefreshCw,
+  SkipForward,
+  Sparkles,
+  Star,
+  Users,
+  VolumeX,
+  Zap
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { generateDemoEvents } from '../main/demoCalendar';
+import { recordMeetingOutcome, togglePin } from '../main/learning';
+import { buildBriefingPayload, enrichEvents } from '../main/scheduler';
+import { playAlertChime } from '../renderer/sound';
+import {
+  formatCountdown,
+  formatProviderName,
+  formatTimeRange,
+  getNextActionableMeeting,
+  isToday
+} from '../renderer/utils';
+import {
+  fetchGoogleEvents,
+  listGoogleCalendars,
+  mergeMultiAccountEvents
+} from '../shared/calendarApi';
+import {
+  ActivityContext,
+  AppSettings,
+  CalendarEvent,
+  EnrichedMeeting
+} from '../shared/types';
+import { consumeGoogleWebRedirect, startGoogleWebSignIn } from './googleWebAuth';
+import {
+  applyMobileAction,
+  loadMobileState,
+  MobileGoogleAccount,
+  MobilePersistedState,
+  saveMobileState
+} from './mobileStore';
+
+type MobileTab = 'today' | 'briefing' | 'insights' | 'accounts';
+
+const MOBILE_ACTIVITY: ActivityContext = {
+  idleSeconds: 0,
+  processName: 'Mobile',
+  windowTitle: 'MeetingPulse Mobile',
+  category: 'other',
+  updatedAt: 0
+};
+
+export function MobileApp() {
+  const [state, setState] = useState<MobilePersistedState>(loadMobileState);
+  const [tab, setTab] = useState<MobileTab>('today');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [rawEvents, setRawEvents] = useState<CalendarEvent[]>([]);
+  const [syncing, setSyncing] = useState(false);
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  const [clientIdDraft, setClientIdDraft] = useState(state.webClientId);
+  const lastAlertKey = useRef<string>('');
+
+  const updateState = useCallback((updater: (prev: MobilePersistedState) => MobilePersistedState) => {
+    setState((prev) => {
+      const next = updater(prev);
+      saveMobileState(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const syncNow = useCallback(
+    async (targetState: MobilePersistedState) => {
+      setSyncing(true);
+      setSyncMsg(null);
+      try {
+        if (targetState.mode === 'demo' || targetState.accounts.length === 0) {
+          setRawEvents(generateDemoEvents(Date.now(), targetState.userEmail));
+          setSyncing(false);
+          return;
+        }
+
+        const now = Date.now();
+        const timeMin = new Date(now - 6 * 3600_000).toISOString();
+        const timeMax = new Date(now + 48 * 3600_000).toISOString();
+
+        const updatedAccounts: MobileGoogleAccount[] = [...targetState.accounts];
+        const eventLists: CalendarEvent[][] = [];
+        const errors: string[] = [];
+
+        await Promise.all(
+          updatedAccounts.map(async (acc, idx) => {
+            if (Date.now() >= acc.expiresAt - 60_000) {
+              const msg = 'Session expired — tap Reconnect';
+              updatedAccounts[idx] = { ...acc, error: msg };
+              errors.push(`${acc.email}: ${msg}`);
+              return;
+            }
+            try {
+              const calendars = await listGoogleCalendars(acc.accessToken, acc.email);
+              let selected = acc.selectedCalendarIds;
+              if (selected.length === 1 && selected[0] === 'primary' && calendars.length > 0) {
+                const prim = calendars.find((c) => c.primary);
+                if (prim) selected = [prim.id];
+              }
+              const evs = await fetchGoogleEvents(
+                acc.accessToken,
+                calendars,
+                selected,
+                timeMin,
+                timeMax,
+                acc.email
+              );
+              eventLists.push(evs);
+              updatedAccounts[idx] = {
+                ...acc,
+                calendars,
+                selectedCalendarIds: selected,
+                lastSyncedAt: Date.now(),
+                error: null
+              };
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              updatedAccounts[idx] = { ...acc, error: msg };
+              errors.push(`${acc.email}: ${msg}`);
+            }
+          })
+        );
+
+        setRawEvents(mergeMultiAccountEvents(eventLists));
+        updateState((prev) => ({ ...prev, accounts: updatedAccounts }));
+        if (errors.length > 0) setSyncMsg(errors.join(' | '));
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [updateState]
+  );
+
+  // Consume Google OAuth implicit redirect on mount if returning from accounts.google.com
+  useEffect(() => {
+    let active = true;
+    void consumeGoogleWebRedirect()
+      .then((res) => {
+        if (!active) return;
+        if (res) {
+          setState((prev) => {
+            const exists = prev.accounts.findIndex((a) => a.email === res.email);
+            const nextAccounts = [...prev.accounts];
+            const entry: MobileGoogleAccount = {
+              email: res.email,
+              accessToken: res.accessToken,
+              expiresAt: res.expiresAt,
+              selectedCalendarIds:
+                exists >= 0 ? nextAccounts[exists].selectedCalendarIds : ['primary'],
+              calendars: exists >= 0 ? nextAccounts[exists].calendars : [],
+              lastSyncedAt: null,
+              error: null
+            };
+            if (exists >= 0) nextAccounts[exists] = entry;
+            else nextAccounts.push(entry);
+
+            const nextState: MobilePersistedState = {
+              ...prev,
+              mode: 'google',
+              userEmail: res.email,
+              accounts: nextAccounts
+            };
+            saveMobileState(nextState);
+            void syncNow(nextState);
+            return nextState;
+          });
+          setTab('accounts');
+          setSyncMsg(`Connected ${res.email}!`);
+        } else {
+          void syncNow(state);
+        }
+      })
+      .catch((err) => {
+        setSyncMsg(err instanceof Error ? err.message : String(err));
+        void syncNow(state);
+      });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Refresh every 2 minutes
+  useEffect(() => {
+    const id = setInterval(() => {
+      void syncNow(state);
+    }, 120_000);
+    return () => clearInterval(id);
+  }, [state, syncNow]);
+
+  const activeLearning = state.learningByMode[state.mode];
+  const pseudoSettings: AppSettings = useMemo(
+    () => ({
+      mode: state.mode,
+      googleClientId: '',
+      googleClientSecret: '',
+      selectedCalendarIds: ['primary'],
+      userEmail: state.userEmail,
+      headsUpMinutes: state.headsUpMinutes,
+      takeoverMinutes: 1,
+      adaptiveEscalation: state.adaptiveEscalation,
+      showMiniBar: false,
+      miniBarWindowMinutes: 15,
+      soundEnabled: state.soundEnabled,
+      activitySensingEnabled: false,
+      autoLaunch: false,
+      morningBriefingTime: '08:45',
+      morningBriefingEnabled: true,
+      afternoonBriefingTime: '13:15',
+      afternoonBriefingEnabled: true,
+      pausedUntil: null,
+      onboardingDismissed: true,
+      mobilePush: {
+        enabled: false,
+        serverUrl: 'https://ntfy.sh',
+        topic: '',
+        authToken: '',
+        mode: 'away-or-high-risk',
+        sendBriefings: true,
+        awayThresholdSeconds: 45
+      }
+    }),
+    [state]
+  );
+
+  const userEmails = useMemo(
+    () =>
+      state.mode === 'google' && state.accounts.length > 0
+        ? state.accounts.map((a) => a.email)
+        : [state.userEmail],
+    [state.mode, state.accounts, state.userEmail]
+  );
+
+  const meetings = useMemo(
+    () =>
+      enrichEvents(
+        rawEvents,
+        MOBILE_ACTIVITY,
+        activeLearning,
+        pseudoSettings,
+        state.eventActions,
+        nowMs,
+        userEmails
+      ),
+    [rawEvents, activeLearning, pseudoSettings, state.eventActions, nowMs, userEmails]
+  );
+
+  const nextMeeting = useMemo(() => getNextActionableMeeting(meetings), [meetings]);
+  const todayMeetings = useMemo(
+    () => meetings.filter((m) => isToday(m.startIso, nowMs)),
+    [meetings, nowMs]
+  );
+  const laterMeetings = useMemo(
+    () => meetings.filter((m) => !isToday(m.startIso, nowMs)),
+    [meetings, nowMs]
+  );
+
+  const briefing = useMemo(
+    () => buildBriefingPayload(new Date(nowMs).getHours() < 12 ? 'morning' : 'afternoon', meetings, nowMs),
+    [meetings, nowMs]
+  );
+
+  // Live in-app alert banner + chime/vibrate while mobile app is open
+  const imminentAlert = useMemo(() => {
+    if (!nextMeeting) return null;
+    if (nextMeeting.userAction === 'joined' || nextMeeting.userAction === 'already-in') {
+      return null;
+    }
+    const minsLeft = (Date.parse(nextMeeting.startIso) - nowMs) / 60_000;
+    if (minsLeft <= nextMeeting.missRisk.effectiveHeadsUpMin && minsLeft >= -3) {
+      const stage = minsLeft <= nextMeeting.missRisk.effectiveTakeoverMin ? 'takeover' : 'heads-up';
+      return { meeting: nextMeeting, stage: stage as 'heads-up' | 'takeover' };
+    }
+    return null;
+  }, [nextMeeting, nowMs]);
+
+  useEffect(() => {
+    if (!imminentAlert) return;
+    const key = `${imminentAlert.meeting.id}:${imminentAlert.stage}`;
+    if (key !== lastAlertKey.current) {
+      lastAlertKey.current = key;
+      if (state.soundEnabled) playAlertChime(imminentAlert.stage);
+      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+        navigator.vibrate(imminentAlert.stage === 'takeover' ? [250, 100, 250, 100, 350] : [180, 80, 180]);
+      }
+    }
+  }, [imminentAlert, state.soundEnabled]);
+
+  const handleAction = (meeting: EnrichedMeeting, action: 'joined' | 'skipped') => {
+    if (action === 'joined') {
+      const url = meeting.meetingLink?.url || meeting.htmlLink;
+      if (url) window.open(url, '_blank', 'noopener,noreferrer');
+    }
+    updateState((prev) => {
+      const currentLearning = prev.learningByMode[prev.mode];
+      const nextLearning = recordMeetingOutcome(
+        currentLearning,
+        meeting,
+        action,
+        meeting.importance.score,
+        meeting.missRisk.score,
+        Date.now()
+      );
+      return {
+        ...prev,
+        eventActions: applyMobileAction(prev.eventActions, meeting.id, action),
+        learningByMode: {
+          ...prev.learningByMode,
+          [prev.mode]: nextLearning
+        }
+      };
+    });
+  };
+
+  const handlePin = (meeting: EnrichedMeeting, target: 'vip' | 'muted') => {
+    const nextPin = meeting.importance.pinned === target ? null : target;
+    updateState((prev) => {
+      const nextLearning = togglePin(
+        prev.learningByMode[prev.mode],
+        'series',
+        meeting.seriesKey,
+        meeting.title,
+        nextPin
+      );
+      return {
+        ...prev,
+        learningByMode: {
+          ...prev.learningByMode,
+          [prev.mode]: nextLearning
+        }
+      };
+    });
+  };
+
+  const totalDecisions = activeLearning.history.filter((h) => h.action !== 'skipped').length;
+  const onTimeCount = activeLearning.history.filter(
+    (h) => (h.action === 'joined' || h.action === 'already-in') && h.offsetSeconds <= 45
+  ).length;
+  const onTimeRate = totalDecisions > 0 ? Math.round((onTimeCount / totalDecisions) * 100) : 100;
+
+  return (
+    <div className="m-shell">
+      <header className="m-header">
+        <div className="m-brand">
+          <div className="m-brand-icon">
+            <Zap size={16} />
+          </div>
+          <div>
+            <div style={{ fontSize: 15, fontWeight: 700 }}>MeetingPulse</div>
+            <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+              {state.mode === 'google' && state.accounts.length > 0
+                ? `${state.accounts.length} Google account${state.accounts.length > 1 ? 's' : ''}`
+                : 'Demo Mode'}
+            </div>
+          </div>
+        </div>
+        <button
+          className="m-btn m-btn-secondary m-btn-sm"
+          onClick={() => void syncNow(state)}
+          disabled={syncing}
+        >
+          <RefreshCw size={13} />
+          {syncing ? 'Syncing' : 'Sync'}
+        </button>
+      </header>
+
+      <main className="m-content">
+        {syncMsg && (
+          <div className="m-card" style={{ fontSize: 12.5, color: '#93c5fd', padding: '10px 14px' }}>
+            {syncMsg}
+          </div>
+        )}
+
+        {imminentAlert && (
+          <div className="m-card m-alert-banner">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <span className="m-badge m-badge-risk-high">
+                <Bell size={11} />
+                {imminentAlert.stage === 'takeover' ? 'STARTING NOW' : 'HEADS-UP'}
+              </span>
+              <span style={{ fontWeight: 800, fontSize: 14 }}>
+                {formatCountdown(imminentAlert.meeting.startIso, nowMs).label}
+              </span>
+            </div>
+            <div style={{ fontSize: 17, fontWeight: 700, marginBottom: 10 }}>
+              {imminentAlert.meeting.title}
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                className="m-btn m-btn-danger"
+                style={{ flex: 1 }}
+                onClick={() => handleAction(imminentAlert.meeting, 'joined')}
+              >
+                Join {formatProviderName(imminentAlert.meeting.meetingLink?.provider)}
+                <ExternalLink size={15} />
+              </button>
+              <button
+                className="m-btn m-btn-secondary"
+                onClick={() => handleAction(imminentAlert.meeting, 'skipped')}
+              >
+                Skip
+              </button>
+            </div>
+          </div>
+        )}
+
+        {tab === 'today' && (
+          <>
+            {nextMeeting ? (
+              <div className="m-card m-hero">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <span className="m-badge m-badge-high">UP NEXT</span>
+                  <span style={{ fontSize: 18, fontWeight: 800, fontVariantNumeric: 'tabular-nums' }}>
+                    {formatCountdown(nextMeeting.startIso, nowMs).label}
+                  </span>
+                </div>
+                <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 4 }}>{nextMeeting.title}</div>
+                <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 10 }}>
+                  {formatTimeRange(nextMeeting.startIso, nextMeeting.endIso)}
+                  {nextMeeting.calendarName ? ` · ${nextMeeting.calendarName}` : ''}
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
+                  <span className={`m-badge m-badge-${nextMeeting.importance.tier}`}>
+                    Imp {nextMeeting.importance.score}
+                  </span>
+                  <span className={`m-badge m-badge-risk-${nextMeeting.missRisk.level}`}>
+                    Risk {nextMeeting.missRisk.score}
+                  </span>
+                </div>
+                {nextMeeting.meetingLink && (
+                  <button
+                    className="m-btn m-btn-primary"
+                    style={{ width: '100%' }}
+                    onClick={() => handleAction(nextMeeting, 'joined')}
+                  >
+                    Join {formatProviderName(nextMeeting.meetingLink.provider)}
+                    <ExternalLink size={15} />
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="m-card" style={{ textAlign: 'center', padding: 24, color: 'var(--text-secondary)' }}>
+                Clear schedule ahead
+              </div>
+            )}
+
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--text-secondary)', marginTop: 4 }}>
+              TODAY ({todayMeetings.length})
+            </div>
+            {todayMeetings.map((m) => (
+              <MobileMeetingCard
+                key={m.id}
+                meeting={m}
+                nowMs={nowMs}
+                onJoin={() => handleAction(m, 'joined')}
+                onSkip={() => handleAction(m, 'skipped')}
+                onPin={(p) => handlePin(m, p)}
+              />
+            ))}
+
+            {laterMeetings.length > 0 && (
+              <>
+                <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--text-secondary)', marginTop: 4 }}>
+                  UPCOMING ({laterMeetings.length})
+                </div>
+                {laterMeetings.map((m) => (
+                  <MobileMeetingCard
+                    key={m.id}
+                    meeting={m}
+                    nowMs={nowMs}
+                    onJoin={() => handleAction(m, 'joined')}
+                    onSkip={() => handleAction(m, 'skipped')}
+                    onPin={(p) => handlePin(m, p)}
+                  />
+                ))}
+              </>
+            )}
+          </>
+        )}
+
+        {tab === 'briefing' && (
+          <>
+            <div className="m-card">
+              <h2 style={{ fontSize: 16, fontWeight: 700, marginBottom: 10 }}>
+                {briefing.period === 'morning' ? 'Morning Briefing' : 'Afternoon Check-In'}
+              </h2>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginBottom: 12 }}>
+                <div style={{ background: 'var(--bg-base)', padding: 10, borderRadius: 10 }}>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Remaining</div>
+                  <div style={{ fontSize: 20, fontWeight: 700 }}>{briefing.stats.total}</div>
+                </div>
+                <div style={{ background: 'var(--bg-base)', padding: 10, borderRadius: 10 }}>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Priority</div>
+                  <div style={{ fontSize: 20, fontWeight: 700, color: '#c084fc' }}>
+                    {briefing.stats.highImportance}
+                  </div>
+                </div>
+                <div style={{ background: 'var(--bg-base)', padding: 10, borderRadius: 10 }}>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>High Risk</div>
+                  <div style={{ fontSize: 20, fontWeight: 700, color: '#fda4af' }}>
+                    {briefing.stats.highRisk}
+                  </div>
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: '#6ee7b7' }}>
+                <Coffee size={15} />
+                <span>Next focus: {briefing.stats.nextFreeWindowLabel}</span>
+              </div>
+            </div>
+
+            {briefing.meetings.map((m) => (
+              <MobileMeetingCard
+                key={m.id}
+                meeting={m}
+                nowMs={nowMs}
+                onJoin={() => handleAction(m, 'joined')}
+                onSkip={() => handleAction(m, 'skipped')}
+                onPin={(p) => handlePin(m, p)}
+              />
+            ))}
+          </>
+        )}
+
+        {tab === 'insights' && (
+          <>
+            <div className="m-card">
+              <h2 style={{ fontSize: 16, fontWeight: 700, marginBottom: 10 }}>Mobile Learning Stats</h2>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div style={{ background: 'var(--bg-base)', padding: 12, borderRadius: 10 }}>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>On-Time Rate</div>
+                  <div style={{ fontSize: 22, fontWeight: 700, color: '#6ee7b7' }}>{onTimeRate}%</div>
+                </div>
+                <div style={{ background: 'var(--bg-base)', padding: 12, borderRadius: 10 }}>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Tracked Decisions</div>
+                  <div style={{ fontSize: 22, fontWeight: 700 }}>{activeLearning.history.length}</div>
+                </div>
+              </div>
+            </div>
+
+            <div className="m-card">
+              <h3 style={{ fontSize: 14, fontWeight: 700, marginBottom: 8 }}>Alert Sound on Mobile</h3>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                  Play chime &amp; vibrate when meeting starts while app is open
+                </span>
+                <button
+                  className={`m-switch ${state.soundEnabled ? 'on' : ''}`}
+                  onClick={() => updateState((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }))}
+                />
+              </div>
+            </div>
+          </>
+        )}
+
+        {tab === 'accounts' && (
+          <>
+            <div className="m-card">
+              <h2 style={{ fontSize: 16, fontWeight: 700, marginBottom: 6 }}>Google Calendar Accounts</h2>
+              <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 12 }}>
+                Connect both your work Google Workspace account and personal @gmail.com account directly on your phone.
+              </p>
+
+              <div style={{ marginBottom: 10 }}>
+                <label style={{ display: 'block', fontSize: 11.5, color: 'var(--text-secondary)', marginBottom: 5 }}>
+                  Google Web OAuth Client ID
+                </label>
+                <input
+                  className="m-input"
+                  value={clientIdDraft}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setClientIdDraft(val);
+                    updateState((prev) => ({ ...prev, webClientId: val.trim() }));
+                  }}
+                  placeholder="...apps.googleusercontent.com (Web application type)"
+                />
+              </div>
+
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  className="m-btn m-btn-primary"
+                  style={{ flex: 1 }}
+                  disabled={!clientIdDraft.trim()}
+                  onClick={() => {
+                    try {
+                      startGoogleWebSignIn(clientIdDraft);
+                    } catch (err) {
+                      setSyncMsg(err instanceof Error ? err.message : String(err));
+                    }
+                  }}
+                >
+                  {state.accounts.length > 0 ? '+ Add Google Account' : 'Sign in with Google'}
+                </button>
+                <button
+                  className="m-btn m-btn-secondary m-btn-sm"
+                  onClick={() => {
+                    const nextMode = state.mode === 'demo' && state.accounts.length > 0 ? 'google' : 'demo';
+                    const nextState: MobilePersistedState = { ...state, mode: nextMode };
+                    updateState(() => nextState);
+                    void syncNow(nextState);
+                  }}
+                >
+                  {state.mode === 'demo' ? 'Switch to Google' : 'Demo Mode'}
+                </button>
+              </div>
+
+              <details style={{ marginTop: 12, fontSize: 12, color: 'var(--text-secondary)' }}>
+                <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--text-primary)' }}>
+                  One-time Mobile Web Client setup (30s)
+                </summary>
+                <ol style={{ paddingLeft: 18, marginTop: 8, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <li>
+                    Open Google Cloud Credentials in project <strong>meeting-pulse-517709</strong> and click <strong>Create Credentials → OAuth client ID → Web application</strong>.
+                  </li>
+                  <li>
+                    Add Authorized JavaScript origin: <code>{window.location.origin}</code>
+                  </li>
+                  <li>
+                    Add Authorized redirect URI: <code>{`${window.location.origin}${window.location.pathname}`}</code>
+                  </li>
+                  <li>Paste the generated Web Client ID above and tap <strong>Sign in with Google</strong>.</li>
+                </ol>
+              </details>
+            </div>
+
+            {state.accounts.map((acc) => (
+              <div key={acc.email} className="m-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <div>
+                    <div style={{ fontSize: 14, fontWeight: 700 }}>{acc.email}</div>
+                    <div style={{ fontSize: 11.5, color: acc.error ? '#fda4af' : 'var(--text-secondary)' }}>
+                      {acc.error || `${acc.selectedCalendarIds.length} of ${acc.calendars.length} calendars selected`}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      className="m-btn m-btn-secondary m-btn-sm"
+                      onClick={() => startGoogleWebSignIn(clientIdDraft)}
+                    >
+                      Reconnect
+                    </button>
+                    <button
+                      className="m-btn m-btn-ghost m-btn-sm"
+                      onClick={() => {
+                        const remaining = state.accounts.filter((a) => a.email !== acc.email);
+                        const nextState: MobilePersistedState = {
+                          ...state,
+                          accounts: remaining,
+                          mode: remaining.length === 0 ? 'demo' : state.mode
+                        };
+                        updateState(() => nextState);
+                        void syncNow(nextState);
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+
+                {acc.calendars.map((cal) => {
+                  const checked = acc.selectedCalendarIds.includes(cal.id);
+                  return (
+                    <div
+                      key={cal.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '8px 0',
+                        borderTop: '1px solid var(--border)'
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span
+                          style={{
+                            width: 9,
+                            height: 9,
+                            borderRadius: '50%',
+                            background: cal.backgroundColor || '#3b82f6'
+                          }}
+                        />
+                        <span style={{ fontSize: 13 }}>{cal.summary}</span>
+                      </div>
+                      <button
+                        className={`m-switch ${checked ? 'on' : ''}`}
+                        onClick={() => {
+                          const nextIds = checked
+                            ? acc.selectedCalendarIds.filter((id) => id !== cal.id)
+                            : [...acc.selectedCalendarIds, cal.id];
+                          const nextAccounts = state.accounts.map((a) =>
+                            a.email === acc.email ? { ...a, selectedCalendarIds: nextIds } : a
+                          );
+                          const nextState = { ...state, accounts: nextAccounts };
+                          updateState(() => nextState);
+                          void syncNow(nextState);
+                        }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </>
+        )}
+      </main>
+
+      <nav className="m-tabbar">
+        <button className={`m-tab ${tab === 'today' ? 'active' : ''}`} onClick={() => setTab('today')}>
+          <Calendar size={18} />
+          Today
+        </button>
+        <button className={`m-tab ${tab === 'briefing' ? 'active' : ''}`} onClick={() => setTab('briefing')}>
+          <Sparkles size={18} />
+          Briefing
+        </button>
+        <button className={`m-tab ${tab === 'insights' ? 'active' : ''}`} onClick={() => setTab('insights')}>
+          <Brain size={18} />
+          Insights
+        </button>
+        <button className={`m-tab ${tab === 'accounts' ? 'active' : ''}`} onClick={() => setTab('accounts')}>
+          <Users size={18} />
+          Accounts
+        </button>
+      </nav>
+    </div>
+  );
+}
+
+function MobileMeetingCard({
+  meeting,
+  nowMs,
+  onJoin,
+  onSkip,
+  onPin
+}: {
+  meeting: EnrichedMeeting;
+  nowMs: number;
+  onJoin: () => void;
+  onSkip: () => void;
+  onPin: (pin: 'vip' | 'muted') => void;
+}) {
+  const isMuted = meeting.importance.pinned === 'muted';
+  const countdown = formatCountdown(meeting.startIso, nowMs);
+
+  return (
+    <div className={`m-card ${isMuted || meeting.userAction === 'skipped' ? 'm-row-muted' : ''}`}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+        <span style={{ fontSize: 12, fontWeight: 600, color: '#93c5fd' }}>
+          {formatTimeRange(meeting.startIso, meeting.endIso)}
+        </span>
+        <div style={{ display: 'flex', gap: 4 }}>
+          <button
+            className={`m-btn m-btn-sm ${meeting.importance.pinned === 'vip' ? 'm-btn-primary' : 'm-btn-ghost'}`}
+            onClick={() => onPin('vip')}
+          >
+            <Star size={13} />
+          </button>
+          <button
+            className={`m-btn m-btn-sm ${isMuted ? 'm-btn-danger' : 'm-btn-ghost'}`}
+            onClick={() => onPin('muted')}
+          >
+            <VolumeX size={13} />
+          </button>
+          {meeting.userAction !== 'skipped' && meeting.status !== 'ended' && (
+            <button className="m-btn m-btn-ghost m-btn-sm" onClick={onSkip}>
+              <SkipForward size={13} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 4 }}>{meeting.title}</div>
+      <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>
+        {meeting.status === 'ended' ? 'Ended' : countdown.label}
+        {meeting.calendarName ? ` · ${meeting.calendarName}` : ''}
+      </div>
+
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {isMuted ? (
+            <span className="m-badge m-badge-low">Muted</span>
+          ) : (
+            <>
+              <span className={`m-badge m-badge-${meeting.importance.tier}`}>
+                Imp {meeting.importance.score}
+              </span>
+              <span className={`m-badge m-badge-risk-${meeting.missRisk.level}`}>
+                Risk {meeting.missRisk.score}
+              </span>
+            </>
+          )}
+          {meeting.userAction && (
+            <span className="m-badge m-badge-risk-low">
+              <CheckCircle2 size={10} />
+              {meeting.userAction}
+            </span>
+          )}
+        </div>
+
+        {meeting.meetingLink && (
+          <button className="m-btn m-btn-secondary m-btn-sm" onClick={onJoin}>
+            Join
+            <ExternalLink size={12} />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}

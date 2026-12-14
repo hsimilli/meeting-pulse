@@ -1,6 +1,6 @@
 {
   "name": "meeting-pulse",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Windows adaptive Google Workspace calendar overview, countdown mini-bar, and unmissable meeting alerts.",
   "author": "MeetingPulse",
   "repository": {
@@ -12,6 +12,8 @@
     "build:renderer": "vite build",
     "build:electron": "tsc -p tsconfig.electron.json",
     "build": "npm run build:renderer && npm run build:electron",
+    "build:mobile": "node scripts/prepare-release.js && vite build --config vite.mobile.config.mts",
+    "deploy:mobile": "powershell -ExecutionPolicy Bypass -File scripts/deploy-mobile.ps1",
     "prepare:release": "node scripts/prepare-release.js",
     "dist": "node scripts/prepare-release.js && npm run build && electron-builder --win",
     "dist:portable": "node scripts/prepare-release.js && npm run build && electron-builder --win portable",
@@ -79,11 +81,13 @@
   "dependencies": {
     "electron-updater": "^6.8.11",
     "lucide-react": "^0.468.0",
+    "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",

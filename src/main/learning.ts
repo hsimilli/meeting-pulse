@@ -89,24 +89,12 @@ export function scoreImportance(
     .filter(Boolean);
   const activeEmail = (event.accountEmail || allUserEmails[0] || '').toLowerCase();
   const userEmailSet = new Set(allUserEmails);
-  if (event.userResponseStatus === 'declined') {
-    return { score: 0, tier: 'low', reasons: ['Declined RSVP'], pinned: null };
-  }
-  if (event.isAllDay) {
-    return { score: 5, tier: 'low', reasons: ['All-day calendar block'], pinned: null };
-  }
-  if (event.transparency === 'transparent') {
-    return { score: 10, tier: 'low', reasons: ['Marked as Free / transparent'], pinned: null };
-  }
-
-  let score = 40;
-  const reasons: string[] = [];
 
   const seriesKey = normalizeSeriesKey(event);
   const seriesStats = learning.series[seriesKey];
   const nonResourceAttendees = event.attendees.filter((a) => !isResourceEmail(a.email));
 
-  // Explicit user pins
+  // Explicit user pins (resolved before early returns so Mute/VIP works on all events)
   let explicitPin: 'vip' | 'muted' | null = seriesStats?.pin ?? null;
   if (!explicitPin) {
     for (const att of nonResourceAttendees) {
@@ -122,12 +110,30 @@ export function scoreImportance(
     }
   }
 
+  if (event.userResponseStatus === 'declined') {
+    return { score: 0, tier: 'low', reasons: ['Declined RSVP'], pinned: explicitPin };
+  }
+  if (explicitPin === 'muted') {
+    return { score: 0, tier: 'low', reasons: ['Muted by you'], pinned: 'muted' };
+  }
+  if (event.isAllDay && explicitPin !== 'vip') {
+    return { score: 5, tier: 'low', reasons: ['All-day calendar block'], pinned: explicitPin };
+  }
+  if (event.transparency === 'transparent' && explicitPin !== 'vip') {
+    return {
+      score: 10,
+      tier: 'low',
+      reasons: ['Marked as Free / transparent'],
+      pinned: explicitPin
+    };
+  }
+
+  let score = 40;
+  const reasons: string[] = [];
+
   if (explicitPin === 'vip') {
     score += 35;
     reasons.push('Pinned as VIP');
-  } else if (explicitPin === 'muted') {
-    score -= 45;
-    reasons.push('Muted by you');
   }
 
   // Group size

@@ -1,3 +1,4 @@
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -5,6 +6,7 @@ import {
   CalendarOption,
   LearningState,
   MeetingUserAction,
+  MobilePushSettings,
   OAuthTokens
 } from '../shared/types';
 
@@ -43,6 +45,22 @@ export interface PersistedState {
   eventActions: Record<string, EventActionState>;
 }
 
+export function generateMobileTopic(): string {
+  return `mp-${crypto.randomBytes(8).toString('hex')}`;
+}
+
+export function createDefaultMobilePushSettings(): MobilePushSettings {
+  return {
+    enabled: false,
+    serverUrl: 'https://ntfy.sh',
+    topic: generateMobileTopic(),
+    authToken: '',
+    mode: 'away-or-high-risk',
+    sendBriefings: true,
+    awayThresholdSeconds: 45
+  };
+}
+
 export function createDefaultSettings(): AppSettings {
   return {
     mode: 'demo',
@@ -63,7 +81,8 @@ export function createDefaultSettings(): AppSettings {
     afternoonBriefingTime: '13:15',
     afternoonBriefingEnabled: true,
     pausedUntil: null,
-    onboardingDismissed: false
+    onboardingDismissed: false,
+    mobilePush: createDefaultMobilePushSettings()
   };
 }
 
@@ -187,10 +206,17 @@ export function mergePersistedState(raw: unknown): PersistedState {
   if (!raw || typeof raw !== 'object') return base;
   const obj = raw as Partial<PersistedState> & { learning?: LearningState };
 
-  const settings = {
+  const settings: AppSettings = {
     ...base.settings,
-    ...(obj.settings ?? {})
+    ...(obj.settings ?? {}),
+    mobilePush: {
+      ...base.settings.mobilePush,
+      ...(obj.settings?.mobilePush ?? {})
+    }
   };
+  if (!settings.mobilePush.topic?.trim()) {
+    settings.mobilePush.topic = generateMobileTopic();
+  }
 
   let demoLearning = base.learningByMode.demo;
   let googleLearning = base.learningByMode.google;

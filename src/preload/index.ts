@@ -36,7 +36,9 @@ const api: MeetingPulseAPI = {
   pauseAlerts: (minutes) => ipcRenderer.invoke('mp:pause-alerts', minutes),
   checkForUpdates: () => ipcRenderer.invoke('mp:check-for-updates'),
   installUpdate: () => ipcRenderer.invoke('mp:install-update'),
-  openReleasesPage: () => ipcRenderer.invoke('mp:open-releases')
+  openReleasesPage: () => ipcRenderer.invoke('mp:open-releases'),
+  sendTestMobilePush: () => ipcRenderer.invoke('mp:test-mobile-push'),
+  regenerateMobileTopic: () => ipcRenderer.invoke('mp:regen-mobile-topic')
 };
 
 contextBridge.exposeInMainWorld('meetingPulse', api);

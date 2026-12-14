@@ -1,7 +1,10 @@
 node_modules/
 dist-electron/
 dist-renderer/
+dist-mobile/
 release/
 oauth.config.json
 build/oauth.config.json
 *client_secret*.json
+public-mobile/icon-*.png
+public-mobile/apple-touch-icon.png

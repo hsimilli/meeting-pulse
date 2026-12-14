@@ -7,7 +7,7 @@ import {
   EnrichedMeeting,
   LearningState
 } from '../shared/types';
-import { EventActionState } from './store';
+import type { EventActionState } from './store';
 import { normalizeSeriesKey, scoreImportance, scoreMissRisk } from './learning';
 
 export interface SchedulerEvaluation {
@@ -77,7 +77,13 @@ function computeNextFreeWindowLabel(meetings: EnrichedMeeting[], nowMs: number):
   const endLimitMs = Math.max(nowMs + 60 * 60_000, dayEnd.getTime());
 
   const active = meetings
-    .filter((m) => !m.isAllDay && m.userResponseStatus !== 'declined' && m.userAction !== 'skipped')
+    .filter(
+      (m) =>
+        !m.isAllDay &&
+        m.userResponseStatus !== 'declined' &&
+        m.userAction !== 'skipped' &&
+        m.importance.pinned !== 'muted'
+    )
     .map((m) => ({ start: Date.parse(m.startIso), end: Date.parse(m.endIso) }))
     .filter((m) => m.end > nowMs && m.start < endLimitMs)
     .sort((a, b) => a.start - b.start);
@@ -132,8 +138,12 @@ export function buildBriefingPayload(
     return startDiff;
   });
 
-  const highImportance = todays.filter((m) => m.importance.score >= 60).length;
-  const highRisk = todays.filter((m) => m.missRisk.score >= 65).length;
+  const highImportance = todays.filter(
+    (m) => m.importance.pinned !== 'muted' && m.importance.score >= 60
+  ).length;
+  const highRisk = todays.filter(
+    (m) => m.importance.pinned !== 'muted' && m.missRisk.score >= 65
+  ).length;
 
   return {
     period,
@@ -205,6 +215,7 @@ export function evaluateSchedulerTick(params: {
     miniBarMeeting =
       meetings.find((m) => {
         if (m.isAllDay || m.userResponseStatus === 'declined') return false;
+        if (m.importance.pinned === 'muted') return false;
         if (m.userAction === 'joined' || m.userAction === 'already-in' || m.userAction === 'skipped') {
           return false;
         }
@@ -220,6 +231,7 @@ export function evaluateSchedulerTick(params: {
 
   for (const m of meetings) {
     if (m.isAllDay || m.userResponseStatus === 'declined') continue;
+    if (m.importance.pinned === 'muted') continue;
     const actionState = eventActions[m.id] ?? { snoozeCount: 0 };
 
     // Auto-record missed meetings 5 min past start

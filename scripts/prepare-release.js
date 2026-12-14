@@ -182,6 +182,15 @@ function main() {
   fs.writeFileSync(path.join(buildDir, 'icon.png'), pngEntries[pngEntries.length - 1].buffer);
   fs.writeFileSync(path.join(buildDir, 'icon.ico'), buildMultiResIco(pngEntries));
 
+  // 1b. Generate PWA icons inside public-mobile/
+  const mobilePublicDir = path.join(rootDir, 'public-mobile');
+  if (!fs.existsSync(mobilePublicDir)) {
+    fs.mkdirSync(mobilePublicDir, { recursive: true });
+  }
+  fs.writeFileSync(path.join(mobilePublicDir, 'icon-192.png'), renderAppIconPng(192));
+  fs.writeFileSync(path.join(mobilePublicDir, 'icon-512.png'), renderAppIconPng(512));
+  fs.writeFileSync(path.join(mobilePublicDir, 'apple-touch-icon.png'), renderAppIconPng(180));
+
   // 2. Resolve OAuth config to bundle into build/oauth.config.json
   const args = process.argv.slice(2);
   const clientJsonIdx = args.indexOf('--client-json');

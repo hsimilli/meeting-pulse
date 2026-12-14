@@ -34,13 +34,20 @@ import {
 } from './googleCalendar';
 import { recordMeetingOutcome, togglePin } from './learning';
 import {
+  DEFAULT_MOBILE_APP_URL,
+  sendMobileAlertPush,
+  sendMobileBriefingPush,
+  sendTestMobilePush,
+  shouldSendMobilePush
+} from './mobilePush';
+import {
   BundledOAuthConfig,
   loadBundledOAuthConfig,
   resolveOAuthCredentials
 } from './oauthConfig';
 import { createTrayIconPng, TrayIconVariant } from './pngIcon';
 import { buildBriefingPayload, enrichEvents, evaluateSchedulerTick } from './scheduler';
-import { StateStore } from './store';
+import { generateMobileTopic, StateStore } from './store';
 import { AppUpdaterController } from './updater';
 import { WindowManager } from './windows';
 
@@ -114,7 +121,8 @@ function getSnapshot(): AppSnapshot {
     oauthCredentialSource: resolvedCreds.source,
     activeAlert,
     briefing: activeBriefing,
-    updateState: updater.getState()
+    updateState: updater.getState(),
+    mobileAppUrl: DEFAULT_MOBILE_APP_URL
   };
 }
 
@@ -454,10 +462,26 @@ function runSchedulerTick(): void {
   if (evalResult.alertToFire) {
     activeAlert = evalResult.alertToFire;
     windowManager.showAlert(activeAlert.stage);
+    if (
+      shouldSendMobilePush(
+        persisted.settings.mobilePush,
+        activeAlert.stage,
+        activeAlert.meeting,
+        activity
+      )
+    ) {
+      void sendMobileAlertPush(
+        persisted.settings.mobilePush,
+        activeAlert.stage,
+        activeAlert.meeting,
+        DEFAULT_MOBILE_APP_URL
+      );
+    }
   } else if (activeAlert && !activeAlert.isTest) {
     const current = enrichedMeetings.find((m) => m.id === activeAlert?.meeting.id);
     if (
       !current ||
+      current.importance.pinned === 'muted' ||
       current.userAction === 'joined' ||
       current.userAction === 'already-in' ||
       current.userAction === 'skipped' ||
@@ -479,6 +503,13 @@ function runSchedulerTick(): void {
     store.markBriefingShown(period, dateKey);
     activeBriefing = evalResult.briefingToTrigger;
     windowManager.showBriefing();
+    if (persisted.settings.mobilePush.enabled && persisted.settings.mobilePush.sendBriefings) {
+      void sendMobileBriefingPush(
+        persisted.settings.mobilePush,
+        activeBriefing,
+        DEFAULT_MOBILE_APP_URL
+      );
+    }
   }
 
   const nextUpcoming =
@@ -486,6 +517,7 @@ function runSchedulerTick(): void {
       (m) =>
         !m.isAllDay &&
         m.userResponseStatus !== 'declined' &&
+        m.importance.pinned !== 'muted' &&
         m.userAction !== 'skipped' &&
         m.status !== 'ended'
     ) ?? null;
@@ -769,6 +801,20 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('mp:open-releases', () => {
     void shell.openExternal(updater.getState().releasesUrl);
+  });
+
+  ipcMain.handle('mp:test-mobile-push', async () => {
+    return sendTestMobilePush(store.getState().settings.mobilePush, DEFAULT_MOBILE_APP_URL);
+  });
+
+  ipcMain.handle('mp:regen-mobile-topic', () => {
+    const nextTopic = generateMobileTopic();
+    const current = store.getState().settings.mobilePush;
+    store.updateSettings({
+      mobilePush: { ...current, topic: nextTopic }
+    });
+    broadcastSnapshot();
+    return nextTopic;
   });
 }
 
