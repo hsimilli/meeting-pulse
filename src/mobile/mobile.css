@@ -24,15 +24,24 @@ html,
 body,
 #root {
   width: 100%;
+  max-width: 100%;
   min-height: 100%;
+  overflow-x: hidden;
   background: var(--bg-base);
   color: var(--text-primary);
+}
+
+code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .m-shell {
   display: flex;
   flex-direction: column;
+  width: 100%;
   min-height: 100dvh;
+  overflow-x: clip;
   padding-top: env(safe-area-inset-top);
   padding-bottom: calc(74px + env(safe-area-inset-bottom));
 }
@@ -73,7 +82,8 @@ body,
   display: flex;
   flex-direction: column;
   gap: 12px;
-  max-width: 640px;
+  max-width: min(640px, 100%);
+  min-width: 0;
   width: 100%;
   margin: 0 auto;
 }
@@ -83,6 +93,8 @@ body,
   border: 1px solid var(--border);
   border-radius: 14px;
   padding: 14px 16px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .m-hero {
@@ -170,13 +182,16 @@ body,
   bottom: 0;
   left: 0;
   right: 0;
+  width: 100%;
+  max-width: 100vw;
+  transform: translateZ(0);
   z-index: 20;
   background: rgba(14, 21, 37, 0.96);
   backdrop-filter: blur(14px);
   border-top: 1px solid var(--border);
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  padding: 6px 6px calc(8px + env(safe-area-inset-bottom));
+  grid-template-columns: repeat(5, 1fr);
+  padding: 6px 4px calc(8px + env(safe-area-inset-bottom));
 }
 
 .m-tab {
@@ -187,9 +202,9 @@ body,
   background: none;
   border: none;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
-  padding: 6px 4px;
+  padding: 6px 2px;
   cursor: pointer;
 }
 

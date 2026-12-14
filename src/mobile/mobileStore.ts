@@ -1,4 +1,9 @@
-import { CalendarOption, LearningState, MeetingUserAction } from '../shared/types';
+import {
+  CalendarOption,
+  LearningState,
+  MeetingUserAction,
+  MobileSyncPayload
+} from '../shared/types';
 import { DEFAULT_GOOGLE_WEB_CLIENT_ID } from './googleWebAuth';
 import { createDefaultLearningState, EventActionState } from './mobileDefaults';
 
@@ -31,7 +36,9 @@ export interface MobilePersistedState {
   ntfyTopic: string;
   ntfyPrivacyMode: boolean;
   headsUpMinutes: number;
+  takeoverMinutes: number;
   adaptiveEscalation: boolean;
+  pausedUntil: number | null;
 }
 
 export function loadMobileState(): MobilePersistedState {
@@ -52,13 +59,26 @@ export function loadMobileState(): MobilePersistedState {
     ntfyTopic: '',
     ntfyPrivacyMode: false,
     headsUpMinutes: 3,
-    adaptiveEscalation: true
+    takeoverMinutes: 1,
+    adaptiveEscalation: true,
+    pausedUntil: null
   };
 
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<MobilePersistedState>;
+    const headsUpMinutes =
+      typeof parsed.headsUpMinutes === 'number' && Number.isFinite(parsed.headsUpMinutes)
+        ? Math.min(10, Math.max(1, Math.round(parsed.headsUpMinutes)))
+        : fallback.headsUpMinutes;
+    const rawTakeover =
+      typeof parsed.takeoverMinutes === 'number' && Number.isFinite(parsed.takeoverMinutes)
+        ? Math.min(5, Math.max(0, Math.round(parsed.takeoverMinutes)))
+        : fallback.takeoverMinutes;
+    const takeoverMinutes =
+      headsUpMinutes > 0 ? Math.min(rawTakeover, headsUpMinutes - 1) : 0;
+
     return {
       ...fallback,
       ...parsed,
@@ -68,7 +88,13 @@ export function loadMobileState(): MobilePersistedState {
         demo: parsed.learningByMode?.demo ?? fallback.learningByMode.demo,
         google: parsed.learningByMode?.google ?? fallback.learningByMode.google
       },
-      eventActions: parsed.eventActions ?? {}
+      eventActions: parsed.eventActions ?? {},
+      headsUpMinutes,
+      takeoverMinutes,
+      pausedUntil:
+        typeof parsed.pausedUntil === 'number' && parsed.pausedUntil > Date.now()
+          ? parsed.pausedUntil
+          : null
     };
   } catch {
     return fallback;
@@ -136,4 +162,79 @@ export function clearMobileAction(
   const next = { ...prev };
   delete next[eventId];
   return next;
+}
+
+function mergeSyncIntoLearning(
+  learning: LearningState,
+  payload: MobileSyncPayload
+): LearningState {
+  const nextSeries = { ...learning.series };
+  const nowTs = Date.now();
+  for (const s of payload.vipSeries) {
+    const prevEntry = nextSeries[s.key];
+    nextSeries[s.key] = {
+      key: s.key,
+      label: prevEntry?.label || s.label,
+      joinedCount: prevEntry?.joinedCount ?? 0,
+      skippedCount: prevEntry?.skippedCount ?? 0,
+      lateCount: prevEntry?.lateCount ?? 0,
+      emaLateSeconds: prevEntry?.emaLateSeconds ?? 0,
+      lastUpdated: nowTs,
+      pin: 'vip'
+    };
+  }
+  for (const s of payload.mutedSeries) {
+    const prevEntry = nextSeries[s.key];
+    nextSeries[s.key] = {
+      key: s.key,
+      label: prevEntry?.label || s.label,
+      joinedCount: prevEntry?.joinedCount ?? 0,
+      skippedCount: prevEntry?.skippedCount ?? 0,
+      lateCount: prevEntry?.lateCount ?? 0,
+      emaLateSeconds: prevEntry?.emaLateSeconds ?? 0,
+      lastUpdated: nowTs,
+      pin: 'muted'
+    };
+  }
+  const nextAttendees = { ...learning.attendees };
+  for (const a of payload.vipAttendees) {
+    const prevEntry = nextAttendees[a.email];
+    nextAttendees[a.email] = {
+      email: a.email,
+      displayName: prevEntry?.displayName || a.displayName,
+      joinedCount: prevEntry?.joinedCount ?? 0,
+      skippedCount: prevEntry?.skippedCount ?? 0,
+      pin: 'vip'
+    };
+  }
+  return {
+    ...learning,
+    series: nextSeries,
+    attendees: nextAttendees
+  };
+}
+
+export function mergeMobileSyncPayload(
+  prev: MobilePersistedState,
+  payload: MobileSyncPayload
+): MobilePersistedState {
+  const headsUpMinutes = Math.min(10, Math.max(1, Math.round(payload.headsUpMinutes || 3)));
+  const takeoverMinutes =
+    headsUpMinutes > 0
+      ? Math.min(Math.max(0, Math.round(payload.takeoverMinutes ?? 1)), headsUpMinutes - 1)
+      : 0;
+
+  return {
+    ...prev,
+    headsUpMinutes,
+    takeoverMinutes,
+    ntfyEnabled: payload.mobilePush.enabled,
+    ntfyServerUrl: payload.mobilePush.serverUrl || prev.ntfyServerUrl,
+    ntfyTopic: payload.mobilePush.topic || prev.ntfyTopic,
+    ntfyPrivacyMode: payload.mobilePush.privacyMode,
+    learningByMode: {
+      demo: mergeSyncIntoLearning(prev.learningByMode.demo, payload),
+      google: mergeSyncIntoLearning(prev.learningByMode.google, payload)
+    }
+  };
 }

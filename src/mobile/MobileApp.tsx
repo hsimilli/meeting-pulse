@@ -1,15 +1,16 @@
 import {
   Bell,
+  BellOff,
   Brain,
   Calendar,
   CheckCircle2,
   Coffee,
   Download,
   ExternalLink,
-  Lock,
   MapPin,
   RefreshCw,
   RotateCcw,
+  Settings,
   Share,
   SkipForward,
   Sparkles,
@@ -21,7 +22,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { generateDemoEvents } from '../main/demoCalendar';
-import { recordMeetingOutcome, togglePin } from '../main/learning';
+import { formatBucketLabel, recordMeetingOutcome, togglePin } from '../main/learning';
 import { buildBriefingPayload, enrichEvents } from '../main/scheduler';
 import { playAlertChime } from '../renderer/sound';
 import {
@@ -40,9 +41,7 @@ import {
   ActivityContext,
   AppSettings,
   CalendarEvent,
-  EnrichedMeeting,
-  LearningState,
-  MobileSyncPayload
+  EnrichedMeeting
 } from '../shared/types';
 import { sanitizeExternalUrl } from '../shared/urlSafety';
 import {
@@ -52,11 +51,13 @@ import {
   getCanonicalRedirectUri,
   startGoogleWebSignIn
 } from './googleWebAuth';
+import { MobileSettingsTab } from './MobileSettingsTab';
 import { decodeMobileSyncPayload } from './mobileSync';
 import {
   applyMobileAction,
   clearMobileAction,
   loadMobileState,
+  mergeMobileSyncPayload,
   MobileGoogleAccount,
   MobilePersistedState,
   saveMobileState,
@@ -67,12 +68,11 @@ import {
   checkForMobileRemoteUpdate,
   getNotificationPermissionState,
   MobileNotificationPermission,
-  requestMobileNotificationPermission,
   sendMobileNtfyNotification,
   showMobileSystemNotification
 } from './mobileNotifications';
 
-type MobileTab = 'today' | 'briefing' | 'insights' | 'accounts';
+type MobileTab = 'today' | 'briefing' | 'insights' | 'accounts' | 'settings';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -124,7 +124,6 @@ export function MobileApp() {
     checking?: boolean;
   }>({ available: false });
   const [testTakeoverMeeting, setTestTakeoverMeeting] = useState<EnrichedMeeting | null>(null);
-  const [ntfyTestMsg, setNtfyTestMsg] = useState<string | null>(null);
   const stateRef = useRef<MobilePersistedState>(state);
   const syncInFlightRef = useRef(false);
   const syncPendingRef = useRef(false);
@@ -174,6 +173,10 @@ export function MobileApp() {
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [tab]);
 
   const syncNow = useCallback(
     async (explicitTarget?: MobilePersistedState) => {
@@ -303,72 +306,11 @@ export function MobileApp() {
     let active = true;
     let initial = loadMobileState();
 
-    const mergeSyncIntoLearning = (
-      learning: LearningState,
-      payload: MobileSyncPayload
-    ): LearningState => {
-      const nextSeries = { ...learning.series };
-      const nowTs = Date.now();
-      for (const s of payload.vipSeries) {
-        const prevEntry = nextSeries[s.key];
-        nextSeries[s.key] = {
-          key: s.key,
-          label: prevEntry?.label || s.label,
-          joinedCount: prevEntry?.joinedCount ?? 0,
-          skippedCount: prevEntry?.skippedCount ?? 0,
-          lateCount: prevEntry?.lateCount ?? 0,
-          emaLateSeconds: prevEntry?.emaLateSeconds ?? 0,
-          lastUpdated: nowTs,
-          pin: 'vip'
-        };
-      }
-      for (const s of payload.mutedSeries) {
-        const prevEntry = nextSeries[s.key];
-        nextSeries[s.key] = {
-          key: s.key,
-          label: prevEntry?.label || s.label,
-          joinedCount: prevEntry?.joinedCount ?? 0,
-          skippedCount: prevEntry?.skippedCount ?? 0,
-          lateCount: prevEntry?.lateCount ?? 0,
-          emaLateSeconds: prevEntry?.emaLateSeconds ?? 0,
-          lastUpdated: nowTs,
-          pin: 'muted'
-        };
-      }
-      const nextAttendees = { ...learning.attendees };
-      for (const a of payload.vipAttendees) {
-        const prevEntry = nextAttendees[a.email];
-        nextAttendees[a.email] = {
-          email: a.email,
-          displayName: prevEntry?.displayName || a.displayName,
-          joinedCount: prevEntry?.joinedCount ?? 0,
-          skippedCount: prevEntry?.skippedCount ?? 0,
-          pin: 'vip'
-        };
-      }
-      return {
-        ...learning,
-        series: nextSeries,
-        attendees: nextAttendees
-      };
-    };
-
     if (window.location.hash.includes('sync=')) {
       const synced = decodeMobileSyncPayload(window.location.hash);
       window.history.replaceState(null, '', getCanonicalRedirectUri());
       if (synced) {
-        initial = {
-          ...initial,
-          headsUpMinutes: synced.headsUpMinutes,
-          ntfyEnabled: synced.mobilePush.enabled,
-          ntfyServerUrl: synced.mobilePush.serverUrl,
-          ntfyTopic: synced.mobilePush.topic || initial.ntfyTopic,
-          ntfyPrivacyMode: synced.mobilePush.privacyMode,
-          learningByMode: {
-            demo: mergeSyncIntoLearning(initial.learningByMode.demo, synced),
-            google: mergeSyncIntoLearning(initial.learningByMode.google, synced)
-          }
-        };
+        initial = mergeMobileSyncPayload(initial, synced);
         saveMobileState(initial);
         setState(initial);
         setSyncMsg(
@@ -471,7 +413,7 @@ export function MobileApp() {
       selectedCalendarIds: ['primary'],
       userEmail: state.userEmail,
       headsUpMinutes: state.headsUpMinutes,
-      takeoverMinutes: 1,
+      takeoverMinutes: state.takeoverMinutes,
       adaptiveEscalation: state.adaptiveEscalation,
       showMiniBar: false,
       miniBarWindowMinutes: 15,
@@ -482,7 +424,7 @@ export function MobileApp() {
       morningBriefingEnabled: true,
       afternoonBriefingTime: '13:15',
       afternoonBriefingEnabled: true,
-      pausedUntil: null,
+      pausedUntil: state.pausedUntil,
       onboardingDismissed: true,
       mobilePush: {
         enabled: state.ntfyEnabled,
@@ -543,8 +485,11 @@ export function MobileApp() {
     [meetings, nowMs]
   );
 
+  const isPaused = Boolean(state.pausedUntil && state.pausedUntil > nowMs);
+
   // Live in-app alert banner + full-screen takeover + OS push notifications (scans all actionable events)
   const imminentAlert = useMemo(() => {
+    if (isPaused) return null;
     const candidates = meetings.filter(
       (m) =>
         !m.isAllDay &&
@@ -574,7 +519,7 @@ export function MobileApp() {
     }
 
     return null;
-  }, [meetings, nowMs]);
+  }, [meetings, nowMs, isPaused]);
 
   useEffect(() => {
     if (!imminentAlert) return;
@@ -758,6 +703,38 @@ export function MobileApp() {
               onClick={() => void applyMobileRemoteUpdate()}
             >
               Update Now
+            </button>
+          </div>
+        )}
+
+        {isPaused && state.pausedUntil && (
+          <div
+            className="m-card"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              background: 'rgba(245, 158, 11, 0.14)',
+              borderColor: 'rgba(245, 158, 11, 0.42)',
+              padding: '10px 14px'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
+              <BellOff size={15} color="#fcd34d" />
+              <span>
+                <strong>Alerts paused</strong> until{' '}
+                {new Date(state.pausedUntil).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit'
+                })}
+              </span>
+            </div>
+            <button
+              className="m-btn m-btn-primary m-btn-sm"
+              onClick={() => updateState((prev) => ({ ...prev, pausedUntil: null }))}
+            >
+              Resume
             </button>
           </div>
         )}
@@ -1067,241 +1044,140 @@ export function MobileApp() {
             </div>
 
             <div className="m-card">
-              <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>
-                Mobile Notifications &amp; Takeover
-              </h3>
-              <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 12 }}>
-                Mobile OSes restrict apps from popping over other apps when locked—use OS push notifications below (works on lock screen!) plus full-screen takeover while MeetingPulse is open.
-              </p>
-
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  paddingBottom: 10,
-                  borderBottom: '1px solid var(--border)',
-                  marginBottom: 10
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>Sound &amp; Vibration</div>
-                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                    Chime &amp; vibrate on heads-up and takeover
-                  </div>
-                </div>
-                <button
-                  className={`m-switch ${state.soundEnabled ? 'on' : ''}`}
-                  onClick={() => updateState((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }))}
-                />
-              </div>
-
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  paddingBottom: 10,
-                  borderBottom: '1px solid var(--border)',
-                  marginBottom: 10
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>Device Notifications</div>
-                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                    Status: <strong>{notifPermission}</strong>
-                    {notifPermission === 'unsupported' && isIos
-                      ? ' (install to Home Screen on iOS)'
-                      : ''}
-                  </div>
-                </div>
-                {notifPermission === 'granted' ? (
-                  <button
-                    className={`m-switch ${state.notificationsEnabled ? 'on' : ''}`}
-                    onClick={() =>
-                      updateState((prev) => ({
-                        ...prev,
-                        notificationsEnabled: !prev.notificationsEnabled
-                      }))
-                    }
-                  />
-                ) : (
-                  <button
-                    className="m-btn m-btn-primary m-btn-sm"
-                    onClick={async () => {
-                      const next = await requestMobileNotificationPermission();
-                      setNotifPermission(next);
-                      if (next === 'granted') {
-                        updateState((prev) => ({ ...prev, notificationsEnabled: true }));
-                      }
-                    }}
-                  >
-                    Enable
-                  </button>
-                )}
-              </div>
-
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button
-                  className="m-btn m-btn-secondary m-btn-sm"
-                  onClick={async () => {
-                    const res = await showMobileSystemNotification({
-                      title: 'MeetingPulse Mobile Test',
-                      body: 'Tap to join or open your meeting!',
-                      url: nextMeeting?.meetingLink?.url,
-                      urgent: true
-                    });
-                    if (!res.ok && res.error) setNtfyTestMsg(res.error);
-                    else setNtfyTestMsg('Notification dispatched!');
-                  }}
-                >
-                  <Bell size={13} />
-                  Test Notification
-                </button>
-                <button
-                  className="m-btn m-btn-danger m-btn-sm"
-                  onClick={() => {
-                    const target =
-                      nextMeeting ||
-                      meetings.find(
-                        (m) =>
-                          !m.isAllDay &&
-                          m.importance.pinned !== 'muted' &&
-                          m.userResponseStatus !== 'declined'
-                      ) ||
-                      meetings[0];
-                    if (target) setTestTakeoverMeeting(target);
-                  }}
-                >
-                  Test Takeover Popup
-                </button>
-              </div>
-            </div>
-
-            <div className="m-card">
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  marginBottom: 6
-                }}
-              >
-                <h3 style={{ fontSize: 15, fontWeight: 700 }}>Background Push via ntfy</h3>
-                <button
-                  className={`m-switch ${state.ntfyEnabled ? 'on' : ''}`}
-                  onClick={() =>
-                    updateState((prev) => ({ ...prev, ntfyEnabled: !prev.ntfyEnabled }))
+              <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 8 }}>Time-of-Day Lateness</h3>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                {(['early-morning', 'late-morning', 'early-afternoon', 'late-afternoon'] as const).map(
+                  (slot) => {
+                    const stats = activeLearning.timeSlots[slot] ?? {
+                      totalEvents: 0,
+                      lateCount: 0,
+                      missedCount: 0,
+                      emaLateSeconds: 0
+                    };
+                    const latePct =
+                      stats.totalEvents > 0
+                        ? Math.round(((stats.lateCount + stats.missedCount) / stats.totalEvents) * 100)
+                        : 0;
+                    return (
+                      <div key={slot} style={{ background: 'var(--bg-base)', padding: 10, borderRadius: 10 }}>
+                        <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginBottom: 2 }}>
+                          {formatBucketLabel(slot)}
+                        </div>
+                        <div style={{ fontSize: 14, fontWeight: 700 }}>{latePct}% late</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          {stats.totalEvents} events · EMA {stats.emaLateSeconds}s
+                        </div>
+                      </div>
+                    );
                   }
-                />
-              </div>
-              <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>
-                For guaranteed lock-screen pushes even when your phone browser is closed, pair the same private <code>mp-...</code> topic from your desktop <strong>Mobile Companion</strong> tab (or send pushes directly from here).
-              </p>
-
-              <input
-                className="m-input"
-                style={{ marginBottom: 8 }}
-                value={state.ntfyTopic}
-                onChange={(e) =>
-                  updateState((prev) => ({ ...prev, ntfyTopic: e.target.value.trim() }))
-                }
-                placeholder="mp-your-private-topic"
-              />
-
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '8px 0',
-                  borderTop: '1px solid var(--border)',
-                  borderBottom: '1px solid var(--border)',
-                  marginBottom: 10
-                }}
-              >
-                <div style={{ paddingRight: 10 }}>
-                  <div style={{ fontSize: 12.5, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 5 }}>
-                    <Lock size={12} color="#93c5fd" />
-                    Privacy Mode (Hide Titles &amp; Links)
-                  </div>
-                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                    Sends generic &ldquo;Upcoming meeting&rdquo; pushes to ntfy
-                  </div>
-                </div>
-                <button
-                  className={`m-switch ${state.ntfyPrivacyMode ? 'on' : ''}`}
-                  onClick={() =>
-                    updateState((prev) => ({ ...prev, ntfyPrivacyMode: !prev.ntfyPrivacyMode }))
-                  }
-                />
-              </div>
-
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                <button
-                  className="m-btn m-btn-secondary m-btn-sm"
-                  disabled={!state.ntfyTopic.trim()}
-                  onClick={async () => {
-                    setNtfyTestMsg('Sending test ntfy push...');
-                    const res = await sendMobileNtfyNotification({
-                      serverUrl: state.ntfyServerUrl,
-                      topic: state.ntfyTopic,
-                      title: 'MeetingPulse Mobile Push Test',
-                      body: 'Push notifications are working on your phone!',
-                      url: nextMeeting?.meetingLink?.url,
-                      urgent: true,
-                      privacyMode: state.ntfyPrivacyMode
-                    });
-                    setNtfyTestMsg(res.ok ? 'Push sent via ntfy!' : `Error: ${res.error}`);
-                  }}
-                >
-                  Send Test ntfy Push
-                </button>
-                {ntfyTestMsg && (
-                  <span style={{ fontSize: 12, color: '#93c5fd' }}>{ntfyTestMsg}</span>
                 )}
               </div>
             </div>
 
             <div className="m-card">
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: 10,
-                  marginBottom: 6
-                }}
-              >
-                <div>
-                  <h3 style={{ fontSize: 15, fontWeight: 700 }}>Remote App Updates</h3>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    Installed v{__MOBILE_APP_VERSION__} · Build {__MOBILE_BUILD_ID__.slice(0, 16).replace('T', ' ')}
-                  </div>
-                </div>
-                {updateAvailable.available ? (
-                  <button
-                    className="m-btn m-btn-primary m-btn-sm"
-                    onClick={() => void applyMobileRemoteUpdate()}
-                  >
-                    Update Now
-                  </button>
-                ) : (
-                  <button
-                    className="m-btn m-btn-secondary m-btn-sm"
-                    disabled={updateAvailable.checking}
-                    onClick={() => void runRemoteUpdateCheck(true)}
-                  >
-                    <RefreshCw size={12} />
-                    {updateAvailable.checking ? 'Checking' : 'Check Updates'}
-                  </button>
-                )}
-              </div>
-              {updateAvailable.message && (
-                <div style={{ fontSize: 12, color: '#93c5fd', marginTop: 4 }}>
-                  {updateAvailable.message}
+              <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 8 }}>Pinned VIP &amp; Muted Series</h3>
+              {Object.values(activeLearning.series).filter((s) => s.pin).length === 0 ? (
+                <p style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                  No pinned series yet. Tap ★ or 🔇 on any meeting card (or import from Desktop Settings).
+                </p>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {Object.values(activeLearning.series)
+                    .filter((s) => s.pin)
+                    .map((s) => (
+                      <div
+                        key={s.key}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 8,
+                          padding: '8px 10px',
+                          borderRadius: 10,
+                          background: 'var(--bg-base)'
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {s.label}
+                          </div>
+                          <span className={`m-badge ${s.pin === 'vip' ? 'm-badge-vip' : 'm-badge-low'}`}>
+                            {s.pin?.toUpperCase()}
+                          </span>
+                        </div>
+                        <button
+                          className="m-btn m-btn-ghost m-btn-sm"
+                          onClick={() =>
+                            updateState((prev) => ({
+                              ...prev,
+                              learningByMode: {
+                                ...prev.learningByMode,
+                                [prev.mode]: togglePin(
+                                  prev.learningByMode[prev.mode],
+                                  'series',
+                                  s.key,
+                                  s.label,
+                                  null
+                                )
+                              }
+                            }))
+                          }
+                        >
+                          Unpin
+                        </button>
+                      </div>
+                    ))}
                 </div>
               )}
+            </div>
+
+            {activeLearning.history.length > 0 && (
+              <div className="m-card">
+                <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 8 }}>Recent Join Log</h3>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {activeLearning.history.slice(0, 8).map((h) => (
+                    <div
+                      key={h.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 8,
+                        padding: '6px 0',
+                        borderTop: '1px solid var(--border)'
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 12.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {h.title}
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          {new Date(h.actionAtIso).toLocaleString()}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                        <span className="m-badge m-badge-normal">{h.action}</span>
+                        <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                          {h.offsetSeconds > 0 ? `+${h.offsetSeconds}s` : `${h.offsetSeconds}s`}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="m-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+              <div>
+                <div style={{ fontSize: 13.5, fontWeight: 700 }}>App Version, Push &amp; Admin</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  Currently v{__MOBILE_APP_VERSION__}
+                </div>
+              </div>
+              <button className="m-btn m-btn-secondary m-btn-sm" onClick={() => setTab('settings')}>
+                <Settings size={13} />
+                Open Settings
+              </button>
             </div>
           </>
         )}
@@ -1362,7 +1238,7 @@ export function MobileApp() {
                     }}
                     placeholder={DEFAULT_GOOGLE_WEB_CLIENT_ID}
                   />
-                  <div style={{ fontSize: 11.5, marginTop: 8 }}>
+                  <div style={{ fontSize: 11.5, marginTop: 8, wordBreak: 'break-all' }}>
                     Origin: <code>{window.location.origin}</code> · Redirect:{' '}
                     <code>{getCanonicalRedirectUri()}</code>
                   </div>
@@ -1372,14 +1248,31 @@ export function MobileApp() {
 
             {state.accounts.map((acc) => (
               <div key={acc.email} className="m-card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <div>
-                    <div style={{ fontSize: 14, fontWeight: 700 }}>{acc.email}</div>
-                    <div style={{ fontSize: 11.5, color: acc.error ? '#fda4af' : 'var(--text-secondary)' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                    marginBottom: 8
+                  }}
+                >
+                  <div style={{ minWidth: 0, flex: '1 1 180px' }}>
+                    <div style={{ fontSize: 14, fontWeight: 700, overflowWrap: 'anywhere' }}>
+                      {acc.email}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 11.5,
+                        color: acc.error ? '#fda4af' : 'var(--text-secondary)',
+                        overflowWrap: 'anywhere'
+                      }}
+                    >
                       {acc.error || `${acc.selectedCalendarIds.length} of ${acc.calendars.length} calendars selected`}
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
+                  <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
                     <button
                       className="m-btn m-btn-secondary m-btn-sm"
                       onClick={() => startGoogleWebSignIn(clientIdDraft, { loginHint: acc.email })}
@@ -1413,20 +1306,22 @@ export function MobileApp() {
                         display: 'flex',
                         justifyContent: 'space-between',
                         alignItems: 'center',
+                        gap: 10,
                         padding: '8px 0',
                         borderTop: '1px solid var(--border)'
                       }}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
                         <span
                           style={{
                             width: 9,
                             height: 9,
                             borderRadius: '50%',
-                            background: cal.backgroundColor || '#3b82f6'
+                            background: cal.backgroundColor || '#3b82f6',
+                            flexShrink: 0
                           }}
                         />
-                        <span style={{ fontSize: 13 }}>{cal.summary}</span>
+                        <span style={{ fontSize: 13, overflowWrap: 'anywhere' }}>{cal.summary}</span>
                       </div>
                       <button
                         className={`m-switch ${checked ? 'on' : ''}`}
@@ -1448,6 +1343,26 @@ export function MobileApp() {
               </div>
             ))}
           </>
+        )}
+
+        {tab === 'settings' && (
+          <MobileSettingsTab
+            state={state}
+            nowMs={nowMs}
+            isStandalone={isStandalone}
+            isIos={isIos}
+            notifPermission={notifPermission}
+            setNotifPermission={setNotifPermission}
+            updateAvailable={updateAvailable}
+            onRunRemoteUpdateCheck={runRemoteUpdateCheck}
+            onInstallClick={handleInstallClick}
+            onUpdateState={updateState}
+            onSyncNow={() => syncNow()}
+            syncing={syncing}
+            nextMeeting={nextMeeting}
+            meetings={meetings}
+            onTestTakeover={(target) => setTestTakeoverMeeting(target)}
+          />
         )}
       </main>
 
@@ -1637,6 +1552,27 @@ export function MobileApp() {
         <button className={`m-tab ${tab === 'accounts' ? 'active' : ''}`} onClick={() => setTab('accounts')}>
           <Users size={18} />
           Accounts
+        </button>
+        <button
+          className={`m-tab ${tab === 'settings' ? 'active' : ''}`}
+          style={{ position: 'relative' }}
+          onClick={() => setTab('settings')}
+        >
+          <Settings size={18} />
+          Settings
+          {updateAvailable.available && (
+            <span
+              style={{
+                position: 'absolute',
+                top: 5,
+                right: '24%',
+                width: 7,
+                height: 7,
+                borderRadius: '50%',
+                background: '#60a5fa'
+              }}
+            />
+          )}
         </button>
       </nav>
     </div>

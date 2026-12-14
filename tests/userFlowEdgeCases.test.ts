@@ -6,6 +6,8 @@ import { recordMeetingOutcome, scoreMissRisk } from '../src/main/learning';
 import { evaluateSchedulerTick } from '../src/main/scheduler';
 import { createDefaultLearningState, createDefaultSettings, StateStore } from '../src/main/store';
 import { sendMobileNtfyNotification } from '../src/mobile/mobileNotifications';
+import { createDefaultLearningState as createMobileLearning } from '../src/mobile/mobileDefaults';
+import { mergeMobileSyncPayload, MobilePersistedState } from '../src/mobile/mobileStore';
 import { getNextActionableMeeting } from '../src/renderer/utils';
 import { fetchGoogleEvents } from '../src/shared/calendarApi';
 import { ActivityContext, CalendarEvent, EnrichedMeeting } from '../src/shared/types';
@@ -226,5 +228,67 @@ describe('v1.3 user flow & edge-case fixes', () => {
     expect(headers.Title).not.toContain('Secret Acquisition');
     expect(headers.Click).toBe('https://hsimilli.github.io/meeting-pulse/');
     expect(headers.Actions).not.toContain('meet.google.com');
+  });
+
+  it('mergeMobileSyncPayload updates mobile timing, ntfy privacy mode, and VIP/muted pins without dropping accounts', () => {
+    const baseState: MobilePersistedState = {
+      mode: 'google',
+      webClientId: 'client-123',
+      userEmail: 'alex@acme.com',
+      accounts: [
+        {
+          email: 'alex@acme.com',
+          accessToken: 'tok',
+          expiresAt: Date.now() + 3600_000,
+          selectedCalendarIds: ['primary'],
+          calendars: [],
+          lastSyncedAt: null,
+          error: null
+        }
+      ],
+      learningByMode: {
+        demo: createMobileLearning(false),
+        google: createMobileLearning(false)
+      },
+      eventActions: {},
+      soundEnabled: true,
+      notificationsEnabled: true,
+      ntfyEnabled: false,
+      ntfyServerUrl: 'https://ntfy.sh',
+      ntfyTopic: '',
+      ntfyPrivacyMode: false,
+      headsUpMinutes: 3,
+      takeoverMinutes: 1,
+      adaptiveEscalation: true,
+      pausedUntil: null
+    };
+
+    const synced = mergeMobileSyncPayload(baseState, {
+      v: 1,
+      headsUpMinutes: 4,
+      takeoverMinutes: 6,
+      mobilePush: {
+        enabled: true,
+        serverUrl: 'https://ntfy.sh',
+        topic: 'mp-fedcba9876543210fedcba9876543210',
+        authToken: '',
+        mode: 'away-or-high-risk',
+        sendBriefings: true,
+        awayThresholdSeconds: 45,
+        privacyMode: true
+      },
+      vipSeries: [{ key: 'series:board', label: 'Board Sync' }],
+      mutedSeries: [{ key: 'series:chat', label: 'Coffee Chat' }],
+      vipAttendees: [{ email: 'ceo@acme.com', displayName: 'CEO' }]
+    });
+
+    expect(synced.accounts.length).toBe(1);
+    expect(synced.headsUpMinutes).toBe(4);
+    expect(synced.takeoverMinutes).toBe(3); // clamped < headsUpMinutes
+    expect(synced.ntfyEnabled).toBe(true);
+    expect(synced.ntfyPrivacyMode).toBe(true);
+    expect(synced.learningByMode.google.series['series:board'].pin).toBe('vip');
+    expect(synced.learningByMode.google.series['series:chat'].pin).toBe('muted');
+    expect(synced.learningByMode.google.attendees['ceo@acme.com'].pin).toBe('vip');
   });
 });

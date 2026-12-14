@@ -202,7 +202,7 @@ export function DashboardView({ snapshot }: Props) {
           >
             <Smartphone size={16} />
             <span style={{ flex: 1 }}>Mobile Companion</span>
-            {mobilePush.enabled && (
+            {settings.mobilePush.enabled && (
               <span className="badge badge-risk-low" style={{ fontSize: 10, padding: '1px 6px' }}>
                 Push On
               </span>
