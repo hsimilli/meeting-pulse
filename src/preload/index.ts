@@ -15,12 +15,14 @@ const api: MeetingPulseAPI = {
   skipMeeting: (eventId: string) => ipcRenderer.invoke('mp:skip-meeting', eventId),
   snoozeMeeting: (eventId: string, minutes: number) =>
     ipcRenderer.invoke('mp:snooze-meeting', eventId, minutes),
+  clearMeetingAction: (eventId: string) =>
+    ipcRenderer.invoke('mp:clear-meeting-action', eventId),
   togglePin: (kind, key, label, pin) =>
     ipcRenderer.invoke('mp:toggle-pin', kind, key, label, pin),
   updateSettings: (partial: Partial<AppSettings>) =>
     ipcRenderer.invoke('mp:update-settings', partial),
   syncNow: () => ipcRenderer.invoke('mp:sync-now'),
-  connectGoogle: () => ipcRenderer.invoke('mp:connect-google'),
+  connectGoogle: (loginHint?: string) => ipcRenderer.invoke('mp:connect-google', loginHint),
   cancelGoogleAuth: () => ipcRenderer.invoke('mp:cancel-google-auth'),
   disconnectGoogle: () => ipcRenderer.invoke('mp:disconnect-google'),
   removeGoogleAccount: (email: string) =>
@@ -32,6 +34,13 @@ const api: MeetingPulseAPI = {
   showBriefing: (period) => ipcRenderer.invoke('mp:show-briefing', period),
   dismissBriefing: () => ipcRenderer.invoke('mp:dismiss-briefing'),
   openDashboard: (tab) => ipcRenderer.invoke('mp:open-dashboard', tab),
+  onNavigateTab: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, tab: string) => cb(tab);
+    ipcRenderer.on('mp:navigate-tab', listener);
+    return () => {
+      ipcRenderer.removeListener('mp:navigate-tab', listener);
+    };
+  },
   resetLearning: () => ipcRenderer.invoke('mp:reset-learning'),
   pauseAlerts: (minutes) => ipcRenderer.invoke('mp:pause-alerts', minutes),
   checkForUpdates: () => ipcRenderer.invoke('mp:check-for-updates'),

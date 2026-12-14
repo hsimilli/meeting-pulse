@@ -337,10 +337,14 @@ export class StateStore {
   }
 
   updateSettings(partial: Partial<AppSettings>): AppSettings {
-    this.state.settings = {
+    const next: AppSettings = {
       ...this.state.settings,
       ...partial
     };
+    if (next.headsUpMinutes > 0 && next.takeoverMinutes >= next.headsUpMinutes) {
+      next.takeoverMinutes = Math.max(0, next.headsUpMinutes - 1);
+    }
+    this.state.settings = next;
     this.save();
     return this.state.settings;
   }
@@ -374,6 +378,13 @@ export class StateStore {
     };
     this.pruneOldEventActions();
     this.save();
+  }
+
+  clearEventAction(eventId: string): void {
+    if (this.state.eventActions[eventId]) {
+      delete this.state.eventActions[eventId];
+      this.save();
+    }
   }
 
   private pruneOldEventActions(): void {

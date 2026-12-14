@@ -7,6 +7,7 @@ export interface EventActionState {
   headsUpFired?: boolean;
   takeoverFired?: boolean;
   missedRecorded?: boolean;
+  updatedAt?: number;
 }
 
 export function createDefaultLearningState(includeDemoSeed = false): LearningState {

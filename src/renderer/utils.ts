@@ -74,6 +74,8 @@ export function getNextActionableMeeting(meetings: EnrichedMeeting[]): EnrichedM
         !m.isAllDay &&
         m.userResponseStatus !== 'declined' &&
         m.importance.pinned !== 'muted' &&
+        m.userAction !== 'joined' &&
+        m.userAction !== 'already-in' &&
         m.userAction !== 'skipped' &&
         m.status !== 'ended'
     ) ?? null

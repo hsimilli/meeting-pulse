@@ -6,7 +6,10 @@ import {
   Coffee,
   Download,
   ExternalLink,
+  Lock,
+  MapPin,
   RefreshCw,
+  RotateCcw,
   Share,
   SkipForward,
   Sparkles,
@@ -52,10 +55,12 @@ import {
 import { decodeMobileSyncPayload } from './mobileSync';
 import {
   applyMobileAction,
+  clearMobileAction,
   loadMobileState,
   MobileGoogleAccount,
   MobilePersistedState,
-  saveMobileState
+  saveMobileState,
+  snoozeMobileAction
 } from './mobileStore';
 import {
   applyMobileRemoteUpdate,
@@ -118,9 +123,14 @@ export function MobileApp() {
     message?: string;
     checking?: boolean;
   }>({ available: false });
-  const [snoozedIds, setSnoozedIds] = useState<Record<string, number>>({});
   const [testTakeoverMeeting, setTestTakeoverMeeting] = useState<EnrichedMeeting | null>(null);
   const [ntfyTestMsg, setNtfyTestMsg] = useState<string | null>(null);
+  const stateRef = useRef<MobilePersistedState>(state);
+  const syncInFlightRef = useRef(false);
+  const syncPendingRef = useRef(false);
+  const lastSyncAtRef = useRef(0);
+
+  stateRef.current = state;
 
   const runRemoteUpdateCheck = useCallback(async (manual = false) => {
     if (manual) {
@@ -151,55 +161,10 @@ export function MobileApp() {
     }
   }, []);
 
-  useEffect(() => {
-    void runRemoteUpdateCheck(false);
-    const onVis = () => {
-      if (document.visibilityState === 'visible') {
-        void runRemoteUpdateCheck(false);
-      }
-    };
-    document.addEventListener('visibilitychange', onVis);
-    const id = setInterval(() => void runRemoteUpdateCheck(false), 600_000);
-    return () => {
-      document.removeEventListener('visibilitychange', onVis);
-      clearInterval(id);
-    };
-  }, [runRemoteUpdateCheck]);
-
-  useEffect(() => {
-    const onBeforeInstall = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
-    };
-    const onInstalled = () => {
-      setIsStandalone(true);
-      setDeferredPrompt(null);
-      setShowInstallModal(false);
-    };
-    window.addEventListener('beforeinstallprompt', onBeforeInstall);
-    window.addEventListener('appinstalled', onInstalled);
-    return () => {
-      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
-      window.removeEventListener('appinstalled', onInstalled);
-    };
-  }, []);
-
-  const handleInstallClick = async () => {
-    if (deferredPrompt) {
-      await deferredPrompt.prompt();
-      const choice = await deferredPrompt.userChoice;
-      if (choice.outcome === 'accepted') {
-        setIsStandalone(true);
-      }
-      setDeferredPrompt(null);
-      return;
-    }
-    setShowInstallModal(true);
-  };
-
   const updateState = useCallback((updater: (prev: MobilePersistedState) => MobilePersistedState) => {
     setState((prev) => {
       const next = updater(prev);
+      stateRef.current = next;
       saveMobileState(next);
       return next;
     });
@@ -211,13 +176,19 @@ export function MobileApp() {
   }, []);
 
   const syncNow = useCallback(
-    async (targetState: MobilePersistedState) => {
+    async (explicitTarget?: MobilePersistedState) => {
+      if (syncInFlightRef.current) {
+        syncPendingRef.current = true;
+        return;
+      }
+      const targetState = explicitTarget ?? stateRef.current;
+      syncInFlightRef.current = true;
       setSyncing(true);
       setSyncMsg(null);
       try {
         if (targetState.mode === 'demo' || targetState.accounts.length === 0) {
           setRawEvents(generateDemoEvents(Date.now(), targetState.userEmail));
-          setSyncing(false);
+          lastSyncAtRef.current = Date.now();
           return;
         }
 
@@ -279,21 +250,53 @@ export function MobileApp() {
               };
             } catch (err) {
               const msg = err instanceof Error ? err.message : String(err);
-              updatedAccounts[idx] = { ...acc, error: msg };
-              errors.push(`${acc.email}: ${msg}`);
+              updatedAccounts[idx] = { ...activeAccount, error: msg };
+              errors.push(`${activeAccount.email}: ${msg}`);
             }
           })
         );
 
         setRawEvents(mergeMultiAccountEvents(eventLists));
-        updateState((prev) => ({ ...prev, accounts: updatedAccounts }));
+        lastSyncAtRef.current = Date.now();
+        updateState((prev) => ({
+          ...prev,
+          accounts: prev.accounts.map(
+            (existing) =>
+              updatedAccounts.find(
+                (u) => u.email.toLowerCase() === existing.email.toLowerCase()
+              ) ?? existing
+          )
+        }));
         if (errors.length > 0) setSyncMsg(errors.join(' | '));
       } finally {
+        syncInFlightRef.current = false;
         setSyncing(false);
+        if (syncPendingRef.current) {
+          syncPendingRef.current = false;
+          void syncNow();
+        }
       }
     },
     [updateState]
   );
+
+  useEffect(() => {
+    void runRemoteUpdateCheck(false);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        void runRemoteUpdateCheck(false);
+        if (Date.now() - lastSyncAtRef.current >= 30_000) {
+          void syncNow();
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    const id = setInterval(() => void runRemoteUpdateCheck(false), 600_000);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      clearInterval(id);
+    };
+  }, [runRemoteUpdateCheck, syncNow]);
 
   // Import optional #sync= payload from Desktop QR & consume Google OAuth redirect on mount
   useEffect(() => {
@@ -360,6 +363,7 @@ export function MobileApp() {
           ntfyEnabled: synced.mobilePush.enabled,
           ntfyServerUrl: synced.mobilePush.serverUrl,
           ntfyTopic: synced.mobilePush.topic || initial.ntfyTopic,
+          ntfyPrivacyMode: synced.mobilePush.privacyMode,
           learningByMode: {
             demo: mergeSyncIntoLearning(initial.learningByMode.demo, synced),
             google: mergeSyncIntoLearning(initial.learningByMode.google, synced)
@@ -399,6 +403,7 @@ export function MobileApp() {
             accounts: nextAccounts
           };
           saveMobileState(nextState);
+          stateRef.current = nextState;
           setState(nextState);
           setTab('accounts');
           setSyncMsg(`Connected ${res.email}!`);
@@ -418,13 +423,44 @@ export function MobileApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Refresh every 2 minutes
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onInstalled = () => {
+      setIsStandalone(true);
+      setDeferredPrompt(null);
+      setShowInstallModal(false);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+
+  const handleInstallClick = async () => {
+    if (deferredPrompt) {
+      await deferredPrompt.prompt();
+      const choice = await deferredPrompt.userChoice;
+      if (choice.outcome === 'accepted') {
+        setIsStandalone(true);
+      }
+      setDeferredPrompt(null);
+      return;
+    }
+    setShowInstallModal(true);
+  };
+
+  // Stable 2-minute background sync
   useEffect(() => {
     const id = setInterval(() => {
-      void syncNow(state);
+      void syncNow();
     }, 120_000);
     return () => clearInterval(id);
-  }, [state, syncNow]);
+  }, [syncNow]);
 
   const activeLearning = state.learningByMode[state.mode];
   const pseudoSettings: AppSettings = useMemo(
@@ -456,7 +492,7 @@ export function MobileApp() {
         mode: 'away-or-high-risk',
         sendBriefings: true,
         awayThresholdSeconds: 45,
-        privacyMode: false
+        privacyMode: state.ntfyPrivacyMode
       }
     }),
     [state]
@@ -489,6 +525,14 @@ export function MobileApp() {
     () => meetings.filter((m) => isToday(m.startIso, nowMs)),
     [meetings, nowMs]
   );
+  const activeTodayMeetings = useMemo(
+    () => todayMeetings.filter((m) => m.status !== 'ended'),
+    [todayMeetings]
+  );
+  const endedTodayMeetings = useMemo(
+    () => todayMeetings.filter((m) => m.status === 'ended'),
+    [todayMeetings]
+  );
   const laterMeetings = useMemo(
     () => meetings.filter((m) => !isToday(m.startIso, nowMs)),
     [meetings, nowMs]
@@ -499,22 +543,38 @@ export function MobileApp() {
     [meetings, nowMs]
   );
 
-  // Live in-app alert banner + full-screen takeover + OS push notifications
+  // Live in-app alert banner + full-screen takeover + OS push notifications (scans all actionable events)
   const imminentAlert = useMemo(() => {
-    if (!nextMeeting) return null;
-    if (nextMeeting.userAction === 'joined' || nextMeeting.userAction === 'already-in') {
-      return null;
-    }
-    const snoozedUntil = snoozedIds[nextMeeting.id];
-    if (snoozedUntil && snoozedUntil > nowMs) return null;
+    const candidates = meetings.filter(
+      (m) =>
+        !m.isAllDay &&
+        m.userResponseStatus !== 'declined' &&
+        m.importance.pinned !== 'muted' &&
+        m.userAction !== 'joined' &&
+        m.userAction !== 'already-in' &&
+        m.userAction !== 'skipped' &&
+        (!m.snoozedUntil || m.snoozedUntil <= nowMs)
+    );
 
-    const minsLeft = (Date.parse(nextMeeting.startIso) - nowMs) / 60_000;
-    if (minsLeft <= nextMeeting.missRisk.effectiveHeadsUpMin && minsLeft >= -3) {
-      const stage = minsLeft <= nextMeeting.missRisk.effectiveTakeoverMin ? 'takeover' : 'heads-up';
-      return { meeting: nextMeeting, stage: stage as 'heads-up' | 'takeover' };
+    for (const m of candidates) {
+      const minsLeft = (Date.parse(m.startIso) - nowMs) / 60_000;
+      const minWindow = m.snoozeCount > 0 && nowMs < Date.parse(m.endIso) ? -10 : -3;
+      const allowTakeover = m.importance.tier !== 'low' || m.importance.pinned === 'vip';
+      if (allowTakeover && minsLeft <= m.missRisk.effectiveTakeoverMin && minsLeft >= minWindow) {
+        return { meeting: m, stage: 'takeover' as const };
+      }
     }
+
+    for (const m of candidates) {
+      const minsLeft = (Date.parse(m.startIso) - nowMs) / 60_000;
+      const minWindow = m.snoozeCount > 0 && nowMs < Date.parse(m.endIso) ? -10 : -3;
+      if (m.importance.score >= 15 && minsLeft <= m.missRisk.effectiveHeadsUpMin && minsLeft > minWindow) {
+        return { meeting: m, stage: 'heads-up' as const };
+      }
+    }
+
     return null;
-  }, [nextMeeting, nowMs, snoozedIds]);
+  }, [meetings, nowMs]);
 
   useEffect(() => {
     if (!imminentAlert) return;
@@ -550,7 +610,8 @@ export function MobileApp() {
           title,
           body,
           url: joinUrl,
-          urgent
+          urgent,
+          privacyMode: state.ntfyPrivacyMode
         });
       }
     }
@@ -560,7 +621,8 @@ export function MobileApp() {
     state.notificationsEnabled,
     state.ntfyEnabled,
     state.ntfyServerUrl,
-    state.ntfyTopic
+    state.ntfyTopic,
+    state.ntfyPrivacyMode
   ]);
 
   const handleAction = (meeting: EnrichedMeeting, action: 'joined' | 'skipped') => {
@@ -569,15 +631,18 @@ export function MobileApp() {
       if (safeUrl) window.open(safeUrl, '_blank', 'noopener,noreferrer');
     }
     updateState((prev) => {
+      const alreadyRecorded = prev.eventActions[meeting.id]?.action === action;
       const currentLearning = prev.learningByMode[prev.mode];
-      const nextLearning = recordMeetingOutcome(
-        currentLearning,
-        meeting,
-        action,
-        meeting.importance.score,
-        meeting.missRisk.score,
-        Date.now()
-      );
+      const nextLearning = alreadyRecorded
+        ? currentLearning
+        : recordMeetingOutcome(
+            currentLearning,
+            meeting,
+            action,
+            meeting.importance.score,
+            meeting.missRisk.score,
+            Date.now()
+          );
       return {
         ...prev,
         eventActions: applyMobileAction(prev.eventActions, meeting.id, action),
@@ -587,6 +652,20 @@ export function MobileApp() {
         }
       };
     });
+  };
+
+  const handleSnooze = (meeting: EnrichedMeeting, minutes = 1) => {
+    updateState((prev) => ({
+      ...prev,
+      eventActions: snoozeMobileAction(prev.eventActions, meeting.id, minutes)
+    }));
+  };
+
+  const handleUndoAction = (meeting: EnrichedMeeting) => {
+    updateState((prev) => ({
+      ...prev,
+      eventActions: clearMobileAction(prev.eventActions, meeting.id)
+    }));
   };
 
   const handlePin = (meeting: EnrichedMeeting, target: 'vip' | 'muted') => {
@@ -716,16 +795,26 @@ export function MobileApp() {
               {imminentAlert.meeting.title}
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
-              <button
-                className="m-btn m-btn-danger"
-                style={{ flex: 1 }}
-                onClick={() => handleAction(imminentAlert.meeting, 'joined')}
-              >
-                Join {formatProviderName(imminentAlert.meeting.meetingLink?.provider)}
-                <ExternalLink size={15} />
-              </button>
+              {(imminentAlert.meeting.meetingLink || imminentAlert.meeting.htmlLink) && (
+                <button
+                  className="m-btn m-btn-danger"
+                  style={{ flex: 1 }}
+                  onClick={() => handleAction(imminentAlert.meeting, 'joined')}
+                >
+                  {imminentAlert.meeting.meetingLink
+                    ? `Join ${formatProviderName(imminentAlert.meeting.meetingLink.provider)}`
+                    : 'Open Event'}
+                  <ExternalLink size={15} />
+                </button>
+              )}
               <button
                 className="m-btn m-btn-secondary"
+                onClick={() => handleSnooze(imminentAlert.meeting, 1)}
+              >
+                Snooze 1m
+              </button>
+              <button
+                className="m-btn m-btn-ghost"
                 onClick={() => handleAction(imminentAlert.meeting, 'skipped')}
               >
                 Skip
@@ -817,6 +906,9 @@ export function MobileApp() {
                 <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 10 }}>
                   {formatTimeRange(nextMeeting.startIso, nextMeeting.endIso)}
                   {nextMeeting.calendarName ? ` · ${nextMeeting.calendarName}` : ''}
+                  {nextMeeting.location?.trim() && !/^https?:\/\//i.test(nextMeeting.location.trim())
+                    ? ` · ${nextMeeting.location.trim()}`
+                    : ''}
                 </div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
                   <span className={`m-badge m-badge-${nextMeeting.importance.tier}`}>
@@ -826,13 +918,15 @@ export function MobileApp() {
                     Risk {nextMeeting.missRisk.score}
                   </span>
                 </div>
-                {nextMeeting.meetingLink && (
+                {(nextMeeting.meetingLink || nextMeeting.htmlLink) && (
                   <button
                     className="m-btn m-btn-primary"
                     style={{ width: '100%' }}
                     onClick={() => handleAction(nextMeeting, 'joined')}
                   >
-                    Join {formatProviderName(nextMeeting.meetingLink.provider)}
+                    {nextMeeting.meetingLink
+                      ? `Join ${formatProviderName(nextMeeting.meetingLink.provider)}`
+                      : 'Open Calendar Event'}
                     <ExternalLink size={15} />
                   </button>
                 )}
@@ -844,18 +938,52 @@ export function MobileApp() {
             )}
 
             <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--text-secondary)', marginTop: 4 }}>
-              TODAY ({todayMeetings.length})
+              REMAINING TODAY ({activeTodayMeetings.length})
             </div>
-            {todayMeetings.map((m) => (
-              <MobileMeetingCard
-                key={m.id}
-                meeting={m}
-                nowMs={nowMs}
-                onJoin={() => handleAction(m, 'joined')}
-                onSkip={() => handleAction(m, 'skipped')}
-                onPin={(p) => handlePin(m, p)}
-              />
-            ))}
+            {activeTodayMeetings.length === 0 ? (
+              <div className="m-card" style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                No remaining meetings today.
+              </div>
+            ) : (
+              activeTodayMeetings.map((m) => (
+                <MobileMeetingCard
+                  key={m.id}
+                  meeting={m}
+                  nowMs={nowMs}
+                  onJoin={() => handleAction(m, 'joined')}
+                  onSkip={() => handleAction(m, 'skipped')}
+                  onUndo={() => handleUndoAction(m)}
+                  onPin={(p) => handlePin(m, p)}
+                />
+              ))
+            )}
+
+            {endedTodayMeetings.length > 0 && (
+              <details style={{ marginTop: 4 }}>
+                <summary
+                  style={{
+                    cursor: 'pointer',
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    color: 'var(--text-secondary)',
+                    marginBottom: 8
+                  }}
+                >
+                  Earlier Today ({endedTodayMeetings.length} ended)
+                </summary>
+                {endedTodayMeetings.map((m) => (
+                  <MobileMeetingCard
+                    key={m.id}
+                    meeting={m}
+                    nowMs={nowMs}
+                    onJoin={() => handleAction(m, 'joined')}
+                    onSkip={() => handleAction(m, 'skipped')}
+                    onUndo={() => handleUndoAction(m)}
+                    onPin={(p) => handlePin(m, p)}
+                  />
+                ))}
+              </details>
+            )}
 
             {laterMeetings.length > 0 && (
               <>
@@ -869,6 +997,7 @@ export function MobileApp() {
                     nowMs={nowMs}
                     onJoin={() => handleAction(m, 'joined')}
                     onSkip={() => handleAction(m, 'skipped')}
+                    onUndo={() => handleUndoAction(m)}
                     onPin={(p) => handlePin(m, p)}
                   />
                 ))}
@@ -914,6 +1043,7 @@ export function MobileApp() {
                 nowMs={nowMs}
                 onJoin={() => handleAction(m, 'joined')}
                 onSkip={() => handleAction(m, 'skipped')}
+                onUndo={() => handleUndoAction(m)}
                 onPin={(p) => handlePin(m, p)}
               />
             ))}
@@ -1031,7 +1161,15 @@ export function MobileApp() {
                 <button
                   className="m-btn m-btn-danger m-btn-sm"
                   onClick={() => {
-                    const target = nextMeeting || meetings[0];
+                    const target =
+                      nextMeeting ||
+                      meetings.find(
+                        (m) =>
+                          !m.isAllDay &&
+                          m.importance.pinned !== 'muted' &&
+                          m.userResponseStatus !== 'declined'
+                      ) ||
+                      meetings[0];
                     if (target) setTestTakeoverMeeting(target);
                   }}
                 >
@@ -1071,6 +1209,34 @@ export function MobileApp() {
                 placeholder="mp-your-private-topic"
               />
 
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  padding: '8px 0',
+                  borderTop: '1px solid var(--border)',
+                  borderBottom: '1px solid var(--border)',
+                  marginBottom: 10
+                }}
+              >
+                <div style={{ paddingRight: 10 }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 5 }}>
+                    <Lock size={12} color="#93c5fd" />
+                    Privacy Mode (Hide Titles &amp; Links)
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                    Sends generic &ldquo;Upcoming meeting&rdquo; pushes to ntfy
+                  </div>
+                </div>
+                <button
+                  className={`m-switch ${state.ntfyPrivacyMode ? 'on' : ''}`}
+                  onClick={() =>
+                    updateState((prev) => ({ ...prev, ntfyPrivacyMode: !prev.ntfyPrivacyMode }))
+                  }
+                />
+              </div>
+
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <button
                   className="m-btn m-btn-secondary m-btn-sm"
@@ -1083,7 +1249,8 @@ export function MobileApp() {
                       title: 'MeetingPulse Mobile Push Test',
                       body: 'Push notifications are working on your phone!',
                       url: nextMeeting?.meetingLink?.url,
-                      urgent: true
+                      urgent: true,
+                      privacyMode: state.ntfyPrivacyMode
                     });
                     setNtfyTestMsg(res.ok ? 'Push sent via ntfy!' : `Error: ${res.error}`);
                   }}
@@ -1367,7 +1534,7 @@ export function MobileApp() {
                       if (isTest) {
                         setTestTakeoverMeeting(null);
                       } else {
-                        setSnoozedIds((prev) => ({ ...prev, [m.id]: Date.now() + 60_000 }));
+                        handleSnooze(m, 1);
                       }
                     }}
                   >
@@ -1481,16 +1648,22 @@ function MobileMeetingCard({
   nowMs,
   onJoin,
   onSkip,
+  onUndo,
   onPin
 }: {
   meeting: EnrichedMeeting;
   nowMs: number;
   onJoin: () => void;
   onSkip: () => void;
+  onUndo: () => void;
   onPin: (pin: 'vip' | 'muted') => void;
 }) {
   const isMuted = meeting.importance.pinned === 'muted';
   const countdown = formatCountdown(meeting.startIso, nowMs);
+  const displayLocation =
+    meeting.location?.trim() && !/^https?:\/\//i.test(meeting.location.trim())
+      ? meeting.location.trim()
+      : undefined;
 
   return (
     <div className={`m-card ${isMuted || meeting.userAction === 'skipped' ? 'm-row-muted' : ''}`}>
@@ -1511,6 +1684,15 @@ function MobileMeetingCard({
           >
             <VolumeX size={13} />
           </button>
+          {meeting.userAction && (
+            <button
+              className="m-btn m-btn-ghost m-btn-sm"
+              title={`Undo ${meeting.userAction}`}
+              onClick={onUndo}
+            >
+              <RotateCcw size={13} />
+            </button>
+          )}
           {meeting.userAction !== 'skipped' && meeting.status !== 'ended' && (
             <button className="m-btn m-btn-ghost m-btn-sm" onClick={onSkip}>
               <SkipForward size={13} />
@@ -1523,6 +1705,12 @@ function MobileMeetingCard({
       <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>
         {meeting.status === 'ended' ? 'Ended' : countdown.label}
         {meeting.calendarName ? ` · ${meeting.calendarName}` : ''}
+        {displayLocation && (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, marginLeft: 6 }}>
+            <MapPin size={11} />
+            {displayLocation}
+          </span>
+        )}
       </div>
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
@@ -1547,9 +1735,9 @@ function MobileMeetingCard({
           )}
         </div>
 
-        {meeting.meetingLink && (
+        {(meeting.meetingLink || meeting.htmlLink) && (
           <button className="m-btn m-btn-secondary m-btn-sm" onClick={onJoin}>
-            Join
+            {meeting.meetingLink ? 'Join' : 'Open'}
             <ExternalLink size={12} />
           </button>
         )}

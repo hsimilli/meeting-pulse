@@ -251,13 +251,15 @@ export function evaluateSchedulerTick(params: {
     }
     if (m.snoozedUntil && m.snoozedUntil > nowMs) continue;
 
-    // Skip alerting if another alert is already showing for this or another event unless escalating same event
+    // Skip alerting if a takeover is already showing, or preempt an active heads-up when another meeting hits takeover
     const sameEventActive = activeAlert && !activeAlert.isTest && activeAlert.meeting.id === m.id;
     const anotherEventActive = activeAlert && !activeAlert.isTest && activeAlert.meeting.id !== m.id;
-    if (anotherEventActive) continue;
+    if (anotherEventActive && activeAlert.stage === 'takeover') continue;
 
     const effHeadsUp = m.missRisk.effectiveHeadsUpMin;
     const effTakeover = m.missRisk.effectiveTakeoverMin;
+    const minWindowMin =
+      actionState.snoozeCount > 0 && nowMs < Date.parse(m.endIso) ? -10 : -3;
 
     // Determine if takeover should be deferred while user is actively in another call
     const deferForActiveCall =
@@ -272,7 +274,7 @@ export function evaluateSchedulerTick(params: {
     // Stage 2: Takeover
     if (
       minsUntil <= effTakeover &&
-      minsUntil >= -3 &&
+      minsUntil >= minWindowMin &&
       !actionState.takeoverFired &&
       allowTakeover
     ) {
@@ -290,10 +292,11 @@ export function evaluateSchedulerTick(params: {
     // Stage 1: Heads-up
     if (
       minsUntil <= effHeadsUp &&
-      minsUntil > -3 &&
+      minsUntil > minWindowMin &&
       !actionState.headsUpFired &&
       m.importance.score >= 15 &&
-      !sameEventActive
+      !sameEventActive &&
+      !anotherEventActive
     ) {
       alertToFire = {
         meeting: m,

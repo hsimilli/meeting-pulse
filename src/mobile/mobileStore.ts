@@ -29,6 +29,7 @@ export interface MobilePersistedState {
   ntfyEnabled: boolean;
   ntfyServerUrl: string;
   ntfyTopic: string;
+  ntfyPrivacyMode: boolean;
   headsUpMinutes: number;
   adaptiveEscalation: boolean;
 }
@@ -49,6 +50,7 @@ export function loadMobileState(): MobilePersistedState {
     ntfyEnabled: false,
     ntfyServerUrl: 'https://ntfy.sh',
     ntfyTopic: '',
+    ntfyPrivacyMode: false,
     headsUpMinutes: 3,
     adaptiveEscalation: true
   };
@@ -81,18 +83,57 @@ export function saveMobileState(state: MobilePersistedState): void {
   }
 }
 
+function pruneOldMobileActions(
+  actions: Record<string, EventActionState>
+): Record<string, EventActionState> {
+  const entries = Object.entries(actions);
+  if (entries.length <= 250) return actions;
+  entries.sort((a, b) => (a[1].updatedAt ?? 0) - (b[1].updatedAt ?? 0));
+  const kept = entries.slice(entries.length - 200);
+  return Object.fromEntries(kept);
+}
+
 export function applyMobileAction(
   prev: Record<string, EventActionState>,
   eventId: string,
   action: MeetingUserAction
 ): Record<string, EventActionState> {
   const existing = prev[eventId] ?? { snoozeCount: 0 };
-  return {
+  return pruneOldMobileActions({
     ...prev,
     [eventId]: {
       ...existing,
       action,
-      snoozedUntil: undefined
+      snoozedUntil: undefined,
+      updatedAt: Date.now()
     }
-  };
+  });
+}
+
+export function snoozeMobileAction(
+  prev: Record<string, EventActionState>,
+  eventId: string,
+  minutes: number,
+  nowMs = Date.now()
+): Record<string, EventActionState> {
+  const existing = prev[eventId] ?? { snoozeCount: 0 };
+  return pruneOldMobileActions({
+    ...prev,
+    [eventId]: {
+      ...existing,
+      snoozedUntil: nowMs + Math.max(1, minutes) * 60_000,
+      snoozeCount: existing.snoozeCount + 1,
+      updatedAt: nowMs
+    }
+  });
+}
+
+export function clearMobileAction(
+  prev: Record<string, EventActionState>,
+  eventId: string
+): Record<string, EventActionState> {
+  if (!prev[eventId]) return prev;
+  const next = { ...prev };
+  delete next[eventId];
+  return next;
 }

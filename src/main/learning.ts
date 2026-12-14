@@ -361,12 +361,14 @@ export function scoreMissRisk(
   if (settings.adaptiveEscalation) {
     if (level === 'high' || (importanceScore >= 75 && level === 'medium')) {
       effectiveHeadsUpMin = settings.headsUpMinutes + 2;
-      effectiveTakeoverMin = Math.min(effectiveHeadsUpMin - 1, settings.takeoverMinutes + 1);
+      effectiveTakeoverMin = settings.takeoverMinutes + 1;
     }
     if (importanceScore >= 80 && level === 'high') {
       effectiveHeadsUpMin = settings.headsUpMinutes + 3;
     }
   }
+  effectiveTakeoverMin =
+    effectiveHeadsUpMin > 0 ? Math.min(effectiveTakeoverMin, effectiveHeadsUpMin - 1) : 0;
 
   return {
     score: finalScore,
@@ -387,6 +389,7 @@ export function recordMeetingOutcome(
 ): LearningState {
   const startMs = Date.parse(event.startIso);
   const offsetSeconds = Math.round((nowMs - startMs) / 1000);
+  const clampedOffset = clamp(offsetSeconds, -300, 900);
   const isLate = action === 'missed' || offsetSeconds > 45;
   const bucket = getTimeSlotBucket(new Date(startMs));
   const seriesKey = normalizeSeriesKey(event);
@@ -409,8 +412,8 @@ export function recordMeetingOutcome(
         ? prevSlot.emaLateSeconds
         : Math.round(
             countForEma
-              ? offsetSeconds
-              : prevSlot.emaLateSeconds * 0.7 + offsetSeconds * 0.3
+              ? clampedOffset
+              : prevSlot.emaLateSeconds * 0.7 + clampedOffset * 0.3
           )
   };
 
@@ -441,8 +444,8 @@ export function recordMeetingOutcome(
         ? prevSeries.emaLateSeconds
         : Math.round(
             prevSeries.joinedCount === 0
-              ? offsetSeconds
-              : prevSeries.emaLateSeconds * 0.7 + offsetSeconds * 0.3
+              ? clampedOffset
+              : prevSeries.emaLateSeconds * 0.7 + clampedOffset * 0.3
           ),
     lastUpdated: nowMs
   };

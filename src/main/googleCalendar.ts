@@ -37,11 +37,26 @@ function base64Url(buf: Buffer): string {
     .replace(/=+$/g, '');
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 15_000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function authenticateWithGoogleOAuth(
   clientId: string,
   clientSecret: string,
   openExternalUrl: (url: string) => Promise<void> | void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  loginHint?: string
 ): Promise<{ tokens: OAuthTokens; email: string }> {
   if (!clientId.trim()) {
     throw new Error('Google OAuth Client ID is not configured.');
@@ -148,7 +163,12 @@ export async function authenticateWithGoogleOAuth(
         authUrl.searchParams.set('code_challenge', codeChallenge);
         authUrl.searchParams.set('code_challenge_method', 'S256');
         authUrl.searchParams.set('access_type', 'offline');
-        authUrl.searchParams.set('prompt', 'select_account consent');
+        if (loginHint?.trim()) {
+          authUrl.searchParams.set('login_hint', loginHint.trim());
+          authUrl.searchParams.set('prompt', 'consent');
+        } else {
+          authUrl.searchParams.set('prompt', 'select_account consent');
+        }
         authUrl.searchParams.set('state', state);
 
         Promise.resolve(openExternalUrl(authUrl.toString())).catch((err) => {
@@ -181,7 +201,7 @@ export async function authenticateWithGoogleOAuth(
     body.set('client_secret', clientSecret.trim());
   }
 
-  const tokenResp = await fetch('https://oauth2.googleapis.com/token', {
+  const tokenResp = await fetchWithTimeout('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: body.toString()
@@ -209,7 +229,7 @@ export async function authenticateWithGoogleOAuth(
     scope: tokenJson.scope
   };
 
-  const userResp = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+  const userResp = await fetchWithTimeout('https://www.googleapis.com/oauth2/v2/userinfo', {
     headers: { Authorization: `Bearer ${tokens.accessToken}` }
   });
   let email = '';
@@ -239,7 +259,7 @@ export async function refreshGoogleAccessToken(
     body.set('client_secret', clientSecret.trim());
   }
 
-  const resp = await fetch('https://oauth2.googleapis.com/token', {
+  const resp = await fetchWithTimeout('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: body.toString()

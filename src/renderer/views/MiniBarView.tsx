@@ -1,4 +1,4 @@
-import { ExternalLink, LayoutDashboard } from 'lucide-react';
+import { Check, ExternalLink, LayoutDashboard } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { AppSnapshot } from '../../shared/types';
 import { formatCountdown, getNextActionableMeeting } from '../utils';
@@ -37,17 +37,25 @@ export function MiniBarView({ snapshot }: Props) {
         </span>
       </div>
 
-      <div className="no-drag" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <div className="no-drag" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <span className="minibar-timer">{countdown.mmss}</span>
-        {meeting.meetingLink && (
+        {(meeting.meetingLink || meeting.htmlLink) && (
           <button
             className={`btn btn-sm ${urgent ? 'btn-danger' : 'btn-primary'}`}
             onClick={() => void window.meetingPulse.joinMeeting(meeting.id)}
           >
-            Join
+            {meeting.meetingLink ? 'Join' : 'Open'}
             <ExternalLink size={12} />
           </button>
         )}
+        <button
+          className="btn-ghost"
+          style={{ padding: 5, borderRadius: 7 }}
+          title="I'm already in (dismiss mini-bar)"
+          onClick={() => void window.meetingPulse.markAlreadyIn(meeting.id)}
+        >
+          <Check size={14} />
+        </button>
         <button
           className="btn-ghost"
           style={{ padding: 5, borderRadius: 7 }}

@@ -6,6 +6,7 @@ export class WindowManager {
   private dashboardWin: BrowserWindow | null = null;
   private miniBarWin: BrowserWindow | null = null;
   private alertWin: BrowserWindow | null = null;
+  private currentAlertStage: 'heads-up' | 'takeover' | null = null;
   private scrimWins: BrowserWindow[] = [];
   private briefingWin: BrowserWindow | null = null;
   private isQuitting = false;
@@ -58,8 +59,11 @@ export class WindowManager {
     void win.loadFile(indexPath, { hash: `/${hashRoute}` });
   }
 
-  openDashboard(show = true): BrowserWindow {
+  openDashboard(show = true, tab?: string): BrowserWindow {
     if (this.dashboardWin && !this.dashboardWin.isDestroyed()) {
+      if (tab) {
+        this.dashboardWin.webContents.send('mp:navigate-tab', tab);
+      }
       if (show) {
         if (this.dashboardWin.isMinimized()) this.dashboardWin.restore();
         this.dashboardWin.show();
@@ -96,6 +100,13 @@ export class WindowManager {
     });
 
     this.loadRoute(win, 'dashboard');
+    if (tab) {
+      win.webContents.once('did-finish-load', () => {
+        if (!win.isDestroyed()) {
+          win.webContents.send('mp:navigate-tab', tab);
+        }
+      });
+    }
     this.dashboardWin = win;
     return win;
   }
@@ -154,6 +165,13 @@ export class WindowManager {
 
   showAlert(stage: 'heads-up' | 'takeover'): void {
     const primary = screen.getPrimaryDisplay();
+
+    // Recreate alert window when transitioning between stages so Windows DPI bounds never clip
+    if (this.alertWin && !this.alertWin.isDestroyed() && this.currentAlertStage !== stage) {
+      this.alertWin.close();
+      this.alertWin = null;
+    }
+    this.currentAlertStage = stage;
 
     if (stage === 'heads-up') {
       this.closeScrims();
@@ -261,6 +279,7 @@ export class WindowManager {
 
   hideAlert(): void {
     this.closeScrims();
+    this.currentAlertStage = null;
     if (this.alertWin && !this.alertWin.isDestroyed()) {
       this.alertWin.close();
       this.alertWin = null;

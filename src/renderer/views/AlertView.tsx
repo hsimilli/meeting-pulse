@@ -73,6 +73,12 @@ export function AlertView({ snapshot }: Props) {
     .slice(0, 4)
     .map((a) => a.displayName || a.email.split('@')[0])
     .join(', ');
+  const displayLocation =
+    meeting.location?.trim() && !/^https?:\/\//i.test(meeting.location.trim())
+      ? meeting.location.trim()
+      : undefined;
+  const hasJoinLink = Boolean(meeting.meetingLink?.url);
+  const hasAnyLink = Boolean(meeting.meetingLink?.url || meeting.htmlLink);
 
   if (stage === 'heads-up') {
     return (
@@ -98,6 +104,7 @@ export function AlertView({ snapshot }: Props) {
           </h3>
           <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>
             {formatTimeRange(meeting.startIso, meeting.endIso)}
+            {displayLocation ? ` · ${displayLocation}` : ''}
             {attendeePreview ? ` · with ${attendeePreview}` : ''}
           </p>
 
@@ -110,20 +117,35 @@ export function AlertView({ snapshot }: Props) {
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
           <button
             className="btn btn-primary btn-sm"
             style={{ flex: 1 }}
-            onClick={() => void window.meetingPulse.joinMeeting(meeting.id)}
+            onClick={() =>
+              void (hasAnyLink
+                ? window.meetingPulse.joinMeeting(meeting.id)
+                : window.meetingPulse.markAlreadyIn(meeting.id))
+            }
           >
-            Join {formatProviderName(meeting.meetingLink?.provider)}
+            {hasJoinLink
+              ? `Join ${formatProviderName(meeting.meetingLink?.provider)}`
+              : hasAnyLink
+                ? 'Open Event'
+                : 'On My Way'}
             <ExternalLink size={13} />
           </button>
           <button
             className="btn btn-secondary btn-sm"
             onClick={() => void window.meetingPulse.snoozeMeeting(meeting.id, 1)}
           >
-            Snooze 1m
+            1m
+          </button>
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={() => void window.meetingPulse.snoozeMeeting(meeting.id, 2)}
+            title="Snooze 2 minutes"
+          >
+            2m
           </button>
           <button
             className="btn btn-ghost btn-sm"
@@ -177,6 +199,7 @@ export function AlertView({ snapshot }: Props) {
               <Clock size={14} />
               {formatTimeRange(meeting.startIso, meeting.endIso)}
               {meeting.calendarName ? ` · ${meeting.calendarName}` : ''}
+              {displayLocation ? ` · ${displayLocation}` : ''}
             </span>
             {attendeePreview && (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
@@ -212,9 +235,17 @@ export function AlertView({ snapshot }: Props) {
           <button
             className="btn btn-danger btn-lg"
             style={{ flex: 1 }}
-            onClick={() => void window.meetingPulse.joinMeeting(meeting.id)}
+            onClick={() =>
+              void (hasAnyLink
+                ? window.meetingPulse.joinMeeting(meeting.id)
+                : window.meetingPulse.markAlreadyIn(meeting.id))
+            }
           >
-            Join {formatProviderName(meeting.meetingLink?.provider)} Now
+            {hasJoinLink
+              ? `Join ${formatProviderName(meeting.meetingLink?.provider)} Now`
+              : hasAnyLink
+                ? 'Open Calendar Event'
+                : 'Got it — On My Way'}
             <ExternalLink size={17} />
           </button>
         </div>
@@ -230,11 +261,16 @@ export function AlertView({ snapshot }: Props) {
           </button>
           <button
             className="btn btn-secondary"
-            style={{ flex: 1 }}
             onClick={() => void window.meetingPulse.snoozeMeeting(meeting.id, 1)}
           >
             <Clock size={15} />
-            Snooze 1 min
+            Snooze 1m
+          </button>
+          <button
+            className="btn btn-secondary"
+            onClick={() => void window.meetingPulse.snoozeMeeting(meeting.id, 2)}
+          >
+            2m
           </button>
           <button
             className="btn btn-ghost"

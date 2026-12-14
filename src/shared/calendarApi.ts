@@ -154,11 +154,25 @@ export function parseGoogleEvent(
   };
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 15_000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function listGoogleCalendars(
   accessToken: string,
   accountEmail?: string
 ): Promise<CalendarOption[]> {
-  const resp = await fetch('https://www.googleapis.com/calendar/v3/users/me/calendarList', {
+  const resp = await fetchWithTimeout('https://www.googleapis.com/calendar/v3/users/me/calendarList', {
     headers: { Authorization: `Bearer ${accessToken}` }
   });
   if (!resp.ok) {
@@ -195,35 +209,82 @@ export async function fetchGoogleEvents(
   }
   const calById = new Map(calendars.map((c) => [c.id, c]));
 
-  const results = await Promise.all(
+  const settled = await Promise.allSettled(
     selectedCalendarIds.map(async (calId) => {
-      const url = new URL(
-        `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calId)}/events`
-      );
-      url.searchParams.set('singleEvents', 'true');
-      url.searchParams.set('orderBy', 'startTime');
-      url.searchParams.set('maxResults', '100');
-      url.searchParams.set('timeMin', timeMinIso);
-      url.searchParams.set('timeMax', timeMaxIso);
-
-      const resp = await fetch(url.toString(), {
-        headers: { Authorization: `Bearer ${accessToken}` }
-      });
-      if (!resp.ok) {
-        throw new Error(`Calendar fetch error (${resp.status}) for ${calId}`);
-      }
-      const data = (await resp.json()) as { items?: GoogleRawEvent[] };
       const calMeta = calById.get(calId);
       const calName = calMeta?.summary ?? calId;
-      return (data.items ?? [])
-        .map((item) =>
-          parseGoogleEvent(item, calId, calName, accountEmail, calMeta?.backgroundColor)
-        )
-        .filter((e): e is CalendarEvent => e !== null);
+      const calEvents: CalendarEvent[] = [];
+      let pageToken: string | undefined;
+
+      for (let page = 0; page < 3; page += 1) {
+        const url = new URL(
+          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calId)}/events`
+        );
+        url.searchParams.set('singleEvents', 'true');
+        url.searchParams.set('orderBy', 'startTime');
+        url.searchParams.set('maxResults', '100');
+        url.searchParams.set('timeMin', timeMinIso);
+        url.searchParams.set('timeMax', timeMaxIso);
+        if (pageToken) {
+          url.searchParams.set('pageToken', pageToken);
+        }
+
+        const resp = await fetchWithTimeout(url.toString(), {
+          headers: { Authorization: `Bearer ${accessToken}` }
+        });
+        if (!resp.ok) {
+          const err = new Error(`Calendar fetch error (${resp.status}) for ${calId}`) as Error & {
+            status?: number;
+          };
+          err.status = resp.status;
+          throw err;
+        }
+        const data = (await resp.json()) as {
+          items?: GoogleRawEvent[];
+          nextPageToken?: string;
+        };
+        for (const item of data.items ?? []) {
+          const parsed = parseGoogleEvent(
+            item,
+            calId,
+            calName,
+            accountEmail,
+            calMeta?.backgroundColor
+          );
+          if (parsed) calEvents.push(parsed);
+        }
+        pageToken = data.nextPageToken;
+        if (!pageToken) break;
+      }
+
+      return calEvents;
     })
   );
 
-  return mergeMultiAccountEvents(results);
+  // If any calendar returns 401 Unauthorized, bubble immediately so token refresh can retry
+  for (const res of settled) {
+    if (res.status === 'rejected') {
+      const status = (res.reason as { status?: number } | undefined)?.status;
+      if (status === 401 || (res.reason instanceof Error && /\b401\b/.test(res.reason.message))) {
+        throw res.reason;
+      }
+    }
+  }
+
+  const fulfilledLists = settled
+    .filter((res): res is PromiseFulfilledResult<CalendarEvent[]> => res.status === 'fulfilled')
+    .map((res) => res.value);
+
+  if (fulfilledLists.length === 0) {
+    const firstErr = settled.find(
+      (res): res is PromiseRejectedResult => res.status === 'rejected'
+    );
+    throw firstErr?.reason instanceof Error
+      ? firstErr.reason
+      : new Error(String(firstErr?.reason ?? 'Failed to fetch Google calendars'));
+  }
+
+  return mergeMultiAccountEvents(fulfilledLists);
 }
 
 function candidateQualityScore(ev: CalendarEvent): number {

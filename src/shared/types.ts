@@ -271,6 +271,7 @@ export interface MeetingPulseAPI {
   markAlreadyIn: (eventId: string) => Promise<void>;
   skipMeeting: (eventId: string) => Promise<void>;
   snoozeMeeting: (eventId: string, minutes: number) => Promise<void>;
+  clearMeetingAction: (eventId: string) => Promise<void>;
   togglePin: (
     kind: 'series' | 'attendee',
     key: string,
@@ -279,7 +280,7 @@ export interface MeetingPulseAPI {
   ) => Promise<void>;
   updateSettings: (partial: Partial<AppSettings>) => Promise<void>;
   syncNow: () => Promise<void>;
-  connectGoogle: () => Promise<{ ok: boolean; error?: string }>;
+  connectGoogle: (loginHint?: string) => Promise<{ ok: boolean; error?: string }>;
   cancelGoogleAuth: () => Promise<void>;
   disconnectGoogle: () => Promise<void>;
   removeGoogleAccount: (email: string) => Promise<void>;
@@ -293,6 +294,7 @@ export interface MeetingPulseAPI {
   showBriefing: (period?: 'morning' | 'afternoon') => Promise<void>;
   dismissBriefing: () => Promise<void>;
   openDashboard: (tab?: string) => Promise<void>;
+  onNavigateTab: (cb: (tab: string) => void) => () => void;
   resetLearning: () => Promise<void>;
   pauseAlerts: (minutes: number | null) => Promise<void>;
   checkForUpdates: () => Promise<UpdateState>;

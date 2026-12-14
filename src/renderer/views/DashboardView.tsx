@@ -9,7 +9,9 @@ import {
   Download,
   ExternalLink,
   FolderOpen,
+  MapPin,
   RefreshCw,
+  RotateCcw,
   Settings,
   ShieldAlert,
   SkipForward,
@@ -55,6 +57,20 @@ export function DashboardView({ snapshot }: Props) {
     setClientSecretDraft(snapshot.settings.googleClientSecret);
   }, [snapshot.settings.googleClientId, snapshot.settings.googleClientSecret]);
 
+  useEffect(() => {
+    return window.meetingPulse.onNavigateTab((nextTab) => {
+      if (
+        nextTab === 'today' ||
+        nextTab === 'learning' ||
+        nextTab === 'google' ||
+        nextTab === 'mobile' ||
+        nextTab === 'settings'
+      ) {
+        setTab(nextTab);
+      }
+    });
+  }, []);
+
   const {
     settings,
     meetings,
@@ -71,7 +87,13 @@ export function DashboardView({ snapshot }: Props) {
   const isPaused = Boolean(settings.pausedUntil && settings.pausedUntil > nowMs);
   const nextMeeting = getNextActionableMeeting(meetings);
   const todayMeetings = meetings.filter((m) => isToday(m.startIso, nowMs));
+  const activeTodayMeetings = todayMeetings.filter((m) => m.status !== 'ended');
+  const endedTodayMeetings = todayMeetings.filter((m) => m.status === 'ended');
   const upcomingLater = meetings.filter((m) => !isToday(m.startIso, nowMs));
+  const heroLocation =
+    nextMeeting?.location?.trim() && !/^https?:\/\//i.test(nextMeeting.location.trim())
+      ? nextMeeting.location.trim()
+      : undefined;
 
   const handleTogglePin = (m: EnrichedMeeting, target: 'vip' | 'muted') => {
     const nextPin = m.importance.pinned === target ? null : target;
@@ -95,7 +117,7 @@ export function DashboardView({ snapshot }: Props) {
     }
   };
 
-  const handleConnectGoogle = async () => {
+  const handleConnectGoogle = async (loginHint?: string) => {
     setConnectingGoogle(true);
     setGoogleStatusMsg('Opening your browser to sign in with Google...');
     if (clientIdDraft.trim() || clientSecretDraft.trim()) {
@@ -104,7 +126,7 @@ export function DashboardView({ snapshot }: Props) {
         googleClientSecret: clientSecretDraft.trim()
       });
     }
-    const res = await window.meetingPulse.connectGoogle();
+    const res = await window.meetingPulse.connectGoogle(loginHint);
     setConnectingGoogle(false);
     if (res.ok) {
       setGoogleStatusMsg('Connected to Google Calendar!');
@@ -282,6 +304,75 @@ export function DashboardView({ snapshot }: Props) {
         </header>
 
         <div className="dash-content">
+          {isPaused && settings.pausedUntil && (
+            <div
+              className="card"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 14,
+                background: 'rgba(245, 158, 11, 0.12)',
+                borderColor: 'rgba(245, 158, 11, 0.4)'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <BellOff size={17} color="#fcd34d" />
+                <span style={{ fontSize: 13 }}>
+                  <strong>Alerts paused</strong> until{' '}
+                  {new Date(settings.pausedUntil).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit'
+                  })}
+                </span>
+              </div>
+              <button
+                className="btn btn-primary btn-sm"
+                onClick={() => void window.meetingPulse.pauseAlerts(null)}
+              >
+                Resume Now
+              </button>
+            </div>
+          )}
+
+          {syncStatus.error && (
+            <div
+              className="card"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 14,
+                background: 'rgba(244, 63, 94, 0.12)',
+                borderColor: 'rgba(244, 63, 94, 0.42)'
+              }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 13.5, fontWeight: 700, color: '#fda4af' }}>
+                  Calendar Sync Issue
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', wordBreak: 'break-word' }}>
+                  {syncStatus.error}
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  disabled={syncStatus.syncing}
+                  onClick={() => void window.meetingPulse.syncNow()}
+                >
+                  Retry Sync
+                </button>
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={() => setTab('google')}
+                >
+                  Google Accounts
+                </button>
+              </div>
+            </div>
+          )}
+
           {(updateState.status === 'available' ||
             updateState.status === 'downloading' ||
             updateState.status === 'downloaded') && (
@@ -417,6 +508,7 @@ export function DashboardView({ snapshot }: Props) {
                       {nextMeeting.accountEmail && googleAccounts.length > 1
                         ? ` (${nextMeeting.accountEmail})`
                         : ''}
+                      {heroLocation ? ` · ${heroLocation}` : ''}
                       {' · '}Heads-up at{' '}
                       <strong>{nextMeeting.missRisk.effectiveHeadsUpMin}m</strong>, Takeover at{' '}
                       <strong>{nextMeeting.missRisk.effectiveTakeoverMin}m</strong>
@@ -435,12 +527,14 @@ export function DashboardView({ snapshot }: Props) {
                       {formatCountdown(nextMeeting.startIso, nowMs).label}
                     </div>
                     <div style={{ display: 'flex', gap: 8 }}>
-                      {nextMeeting.meetingLink && (
+                      {(nextMeeting.meetingLink || nextMeeting.htmlLink) && (
                         <button
                           className="btn btn-primary"
                           onClick={() => void window.meetingPulse.joinMeeting(nextMeeting.id)}
                         >
-                          Join {formatProviderName(nextMeeting.meetingLink.provider)}
+                          {nextMeeting.meetingLink
+                            ? `Join ${formatProviderName(nextMeeting.meetingLink.provider)}`
+                            : 'Open Event'}
                           <ExternalLink size={14} />
                         </button>
                       )}
@@ -470,20 +564,54 @@ export function DashboardView({ snapshot }: Props) {
 
               <div>
                 <h3 style={{ fontSize: 14, fontWeight: 700, marginBottom: 10, color: 'var(--text-secondary)' }}>
-                  Today ({todayMeetings.length})
+                  Remaining Today ({activeTodayMeetings.length})
                 </h3>
                 <div className="meeting-list">
-                  {todayMeetings.map((m) => (
-                    <MeetingRow
-                      key={m.id}
-                      meeting={m}
-                      nowMs={nowMs}
-                      expanded={expandedId === m.id}
-                      onToggleExpand={() => setExpandedId(expandedId === m.id ? null : m.id)}
-                      onTogglePin={(pin) => handleTogglePin(m, pin)}
-                    />
-                  ))}
+                  {activeTodayMeetings.length === 0 ? (
+                    <div className="card" style={{ padding: 18, fontSize: 13, color: 'var(--text-secondary)' }}>
+                      All of today&apos;s meetings have ended.
+                    </div>
+                  ) : (
+                    activeTodayMeetings.map((m) => (
+                      <MeetingRow
+                        key={m.id}
+                        meeting={m}
+                        nowMs={nowMs}
+                        expanded={expandedId === m.id}
+                        onToggleExpand={() => setExpandedId(expandedId === m.id ? null : m.id)}
+                        onTogglePin={(pin) => handleTogglePin(m, pin)}
+                      />
+                    ))
+                  )}
                 </div>
+
+                {endedTodayMeetings.length > 0 && (
+                  <details style={{ marginTop: 12 }}>
+                    <summary
+                      style={{
+                        cursor: 'pointer',
+                        fontSize: 13,
+                        fontWeight: 600,
+                        color: 'var(--text-muted)',
+                        marginBottom: 8
+                      }}
+                    >
+                      Earlier Today ({endedTodayMeetings.length} ended)
+                    </summary>
+                    <div className="meeting-list">
+                      {endedTodayMeetings.map((m) => (
+                        <MeetingRow
+                          key={m.id}
+                          meeting={m}
+                          nowMs={nowMs}
+                          expanded={expandedId === m.id}
+                          onToggleExpand={() => setExpandedId(expandedId === m.id ? null : m.id)}
+                          onTogglePin={(pin) => handleTogglePin(m, pin)}
+                        />
+                      ))}
+                    </div>
+                  </details>
+                )}
               </div>
 
               {upcomingLater.length > 0 && (
@@ -794,7 +922,7 @@ export function DashboardView({ snapshot }: Props) {
                       <div style={{ display: 'flex', gap: 8 }}>
                         <button
                           className="btn btn-secondary btn-sm"
-                          onClick={() => void handleConnectGoogle()}
+                          onClick={() => void handleConnectGoogle(account.email)}
                           disabled={connectingGoogle}
                         >
                           Reconnect
@@ -954,11 +1082,15 @@ export function DashboardView({ snapshot }: Props) {
                     min={1}
                     max={10}
                     value={settings.headsUpMinutes}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextHeadsUp = Number(e.target.value);
                       void window.meetingPulse.updateSettings({
-                        headsUpMinutes: Number(e.target.value)
-                      })
-                    }
+                        headsUpMinutes: nextHeadsUp,
+                        ...(settings.takeoverMinutes >= nextHeadsUp
+                          ? { takeoverMinutes: Math.max(0, nextHeadsUp - 1) }
+                          : {})
+                      });
+                    }}
                   />
                 </div>
 
@@ -969,8 +1101,8 @@ export function DashboardView({ snapshot }: Props) {
                   <input
                     type="range"
                     min={0}
-                    max={5}
-                    value={settings.takeoverMinutes}
+                    max={Math.max(0, Math.min(5, settings.headsUpMinutes - 1))}
+                    value={Math.min(settings.takeoverMinutes, Math.max(0, settings.headsUpMinutes - 1))}
                     onChange={(e) =>
                       void window.meetingPulse.updateSettings({
                         takeoverMinutes: Number(e.target.value)
@@ -978,6 +1110,25 @@ export function DashboardView({ snapshot }: Props) {
                     }
                   />
                 </div>
+
+                {settings.showMiniBar && (
+                  <div className="field-group">
+                    <label className="field-label">
+                      Top-Edge Mini-Bar Window ({settings.miniBarWindowMinutes} min before start)
+                    </label>
+                    <input
+                      type="range"
+                      min={5}
+                      max={30}
+                      value={settings.miniBarWindowMinutes}
+                      onChange={(e) =>
+                        void window.meetingPulse.updateSettings({
+                          miniBarWindowMinutes: Number(e.target.value)
+                        })
+                      }
+                    />
+                  </div>
+                )}
 
                 <div className="toggle-row">
                   <div>
@@ -1217,6 +1368,10 @@ function MeetingRow({
   const countdown = formatCountdown(meeting.startIso, nowMs);
   const isMuted = meeting.importance.pinned === 'muted';
   const isDone = meeting.status === 'ended' || meeting.userAction === 'joined' || meeting.userAction === 'already-in';
+  const displayLocation =
+    meeting.location?.trim() && !/^https?:\/\//i.test(meeting.location.trim())
+      ? meeting.location.trim()
+      : undefined;
 
   return (
     <div className={`meeting-row ${meeting.userAction === 'skipped' || isMuted ? 'is-skipped' : ''}`}>
@@ -1276,6 +1431,12 @@ function MeetingRow({
                 ? `Live (${countdown.label})`
                 : `Starts ${countdown.label}`}
             {meeting.attendees.length > 0 ? ` · ${meeting.attendees.length} participants` : ''}
+            {displayLocation && (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, marginLeft: 8 }}>
+                <MapPin size={11} />
+                {displayLocation}
+              </span>
+            )}
           </div>
         </div>
 
@@ -1300,6 +1461,18 @@ function MeetingRow({
           >
             <VolumeX size={13} />
           </button>
+          {meeting.userAction && (
+            <button
+              className="btn btn-ghost btn-sm"
+              title={`Undo ${meeting.userAction} (restore alerts)`}
+              onClick={(e) => {
+                e.stopPropagation();
+                void window.meetingPulse.clearMeetingAction(meeting.id);
+              }}
+            >
+              <RotateCcw size={13} />
+            </button>
+          )}
           {!isDone && meeting.userAction !== 'skipped' && (
             <button
               className="btn btn-ghost btn-sm"
@@ -1312,7 +1485,7 @@ function MeetingRow({
               <SkipForward size={13} />
             </button>
           )}
-          {meeting.meetingLink && (
+          {(meeting.meetingLink || meeting.htmlLink) && (
             <button
               className="btn btn-secondary btn-sm"
               onClick={(e) => {
@@ -1320,7 +1493,7 @@ function MeetingRow({
                 void window.meetingPulse.joinMeeting(meeting.id);
               }}
             >
-              Join
+              {meeting.meetingLink ? 'Join' : 'Open'}
               <ExternalLink size={12} />
             </button>
           )}

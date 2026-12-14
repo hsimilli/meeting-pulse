@@ -1,4 +1,5 @@
 import { Calendar, Coffee, ExternalLink, ShieldAlert, Star, X } from 'lucide-react';
+import { useEffect } from 'react';
 import { AppSnapshot } from '../../shared/types';
 import { formatTimeRange } from '../utils';
 
@@ -8,6 +9,18 @@ interface Props {
 
 export function BriefingView({ snapshot }: Props) {
   const briefing = snapshot.briefing;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        void window.meetingPulse.dismissBriefing();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   if (!briefing) return null;
 
   const isMorning = briefing.period === 'morning';
@@ -105,9 +118,10 @@ export function BriefingView({ snapshot }: Props) {
                       Risk {m.missRisk.score}
                     </span>
                   )}
-                  {m.meetingLink && (
+                  {(m.meetingLink || m.htmlLink) && (
                     <button
                       className="btn btn-secondary btn-sm"
+                      title={m.meetingLink ? 'Join video call' : 'Open calendar event'}
                       onClick={() => void window.meetingPulse.joinMeeting(m.id)}
                     >
                       <ExternalLink size={12} />

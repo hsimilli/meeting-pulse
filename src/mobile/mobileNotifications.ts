@@ -1,3 +1,5 @@
+import { sanitizeExternalUrl } from '../shared/urlSafety';
+
 export type MobileNotificationPermission = 'granted' | 'denied' | 'default' | 'unsupported';
 
 export interface MobileRemoteUpdateCheck {
@@ -69,8 +71,9 @@ export async function showMobileSystemNotification(params: {
     const n = new Notification(params.title, options);
     n.onclick = () => {
       window.focus();
-      if (params.url && params.url.startsWith('http')) {
-        window.open(params.url, '_blank', 'noopener,noreferrer');
+      const safeUrl = sanitizeExternalUrl(params.url);
+      if (safeUrl) {
+        window.open(safeUrl, '_blank', 'noopener,noreferrer');
       }
     };
     return { ok: true };
@@ -86,18 +89,31 @@ export async function sendMobileNtfyNotification(params: {
   body: string;
   url?: string;
   urgent?: boolean;
+  privacyMode?: boolean;
 }): Promise<{ ok: boolean; error?: string }> {
   const topic = params.topic.trim();
   if (!topic) return { ok: false, error: 'ntfy topic is empty.' };
 
-  const base = (params.serverUrl || 'https://ntfy.sh').trim().replace(/\/+$/, '');
+  const base =
+    sanitizeExternalUrl(params.serverUrl)?.replace(/\/+$/, '') || 'https://ntfy.sh';
   const endpoint = `${base}/${encodeURIComponent(topic)}`;
   const mobileUrl = `${window.location.origin}${window.location.pathname}`;
-  const clickUrl = params.url || mobileUrl;
+  const safeJoinUrl = sanitizeExternalUrl(params.url);
+  const isPrivate = Boolean(params.privacyMode);
+
+  const effectiveTitle = isPrivate
+    ? params.urgent
+      ? 'STARTING NOW: Upcoming meeting'
+      : 'Starting soon: Upcoming meeting'
+    : params.title;
+  const effectiveBody = isPrivate
+    ? 'Privacy mode enabled: open MeetingPulse for meeting details and join link.'
+    : params.body;
+  const clickUrl = (!isPrivate && safeJoinUrl) || mobileUrl;
 
   const actions: string[] = [];
-  if (params.url && params.url.startsWith('http')) {
-    actions.push(`view, Join Meeting, ${params.url}, clear=true`);
+  if (!isPrivate && safeJoinUrl) {
+    actions.push(`view, Join Meeting, ${safeJoinUrl}, clear=true`);
   }
   actions.push(`view, Open MeetingPulse, ${mobileUrl}`);
 
@@ -105,13 +121,13 @@ export async function sendMobileNtfyNotification(params: {
     const resp = await fetch(endpoint, {
       method: 'POST',
       headers: {
-        Title: params.title.slice(0, 120),
+        Title: effectiveTitle.slice(0, 120),
         Priority: params.urgent ? '5' : '4',
         Tags: params.urgent ? 'rotating_light,calendar' : 'alarm_clock,calendar',
         Click: clickUrl,
         Actions: actions.join('; ')
       },
-      body: params.body
+      body: effectiveBody
     });
     if (!resp.ok) {
       return { ok: false, error: `ntfy returned ${resp.status}` };

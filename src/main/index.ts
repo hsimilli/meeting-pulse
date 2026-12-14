@@ -4,6 +4,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  powerMonitor,
   safeStorage,
   shell,
   Tray
@@ -199,7 +200,10 @@ function broadcastSnapshot(force = true): void {
   }
 }
 
-async function getValidGoogleAccessTokenForAccount(email: string): Promise<string> {
+async function getValidGoogleAccessTokenForAccount(
+  email: string,
+  forceRefresh = false
+): Promise<string> {
   const tokens = store.getAccountTokens(email);
   if (!tokens) {
     throw new Error(`Not signed in as ${email}.`);
@@ -208,7 +212,7 @@ async function getValidGoogleAccessTokenForAccount(email: string): Promise<strin
     store.getState().settings,
     bundledOAuth
   );
-  if (Date.now() < tokens.expiresAt - 120_000) {
+  if (!forceRefresh && Date.now() < tokens.expiresAt - 120_000) {
     return tokens.accessToken;
   }
   const refreshed = await refreshGoogleAccessToken(tokens, clientId, clientSecret);
@@ -248,26 +252,45 @@ async function syncCalendar(): Promise<void> {
         const settled = await Promise.allSettled(
           accounts.map(async (acc) => {
             try {
-              const accessToken = await getValidGoogleAccessTokenForAccount(acc.email);
-              const calendars = await listGoogleCalendars(accessToken, acc.email);
-              store.updateAccountCalendars(acc.email, calendars, true);
+              const syncOneAccount = async (forceRefresh = false) => {
+                const accessToken = await getValidGoogleAccessTokenForAccount(
+                  acc.email,
+                  forceRefresh
+                );
+                const calendars = await listGoogleCalendars(accessToken, acc.email);
+                store.updateAccountCalendars(acc.email, calendars, true);
 
-              // Read refreshed selectedCalendarIds after potential primary resolution
-              const latestAcc = store
-                .getGoogleAccounts()
-                .find((a) => a.email.toLowerCase() === acc.email.toLowerCase());
-              const selectedIds = latestAcc?.selectedCalendarIds ?? acc.selectedCalendarIds;
+                // Read refreshed selectedCalendarIds after potential primary resolution
+                const latestAcc = store
+                  .getGoogleAccounts()
+                  .find((a) => a.email.toLowerCase() === acc.email.toLowerCase());
+                const selectedIds = latestAcc?.selectedCalendarIds ?? acc.selectedCalendarIds;
 
-              const events = await fetchGoogleEvents(
-                accessToken,
-                calendars,
-                selectedIds,
-                timeMin,
-                timeMax,
-                acc.email
-              );
+                const events = await fetchGoogleEvents(
+                  accessToken,
+                  calendars,
+                  selectedIds,
+                  timeMin,
+                  timeMax,
+                  acc.email
+                );
+                return { calendars, events };
+              };
+
+              let result: { calendars: CalendarOption[]; events: CalendarEvent[] };
+              try {
+                result = await syncOneAccount(false);
+              } catch (firstErr) {
+                const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+                if (/\b401\b|invalid_token|unauthorized/i.test(firstMsg)) {
+                  result = await syncOneAccount(true);
+                } else {
+                  throw firstErr;
+                }
+              }
+
               accountSyncErrors.set(acc.email.toLowerCase(), null);
-              return { calendars, events };
+              return result;
             } catch (err) {
               const msg = err instanceof Error ? err.message : String(err);
               accountSyncErrors.set(acc.email.toLowerCase(), msg);
@@ -428,7 +451,7 @@ function rebuildTrayMenu(): void {
           label: 'Check for Updates...',
           click: () => {
             void updater.checkForUpdates().then(() => {
-              windowManager.openDashboard(true);
+              windowManager.openDashboard(true, 'settings');
             });
           }
         },
@@ -557,7 +580,8 @@ function runSchedulerTick(): void {
       current.userAction === 'already-in' ||
       current.userAction === 'skipped' ||
       (current.snoozedUntil && current.snoozedUntil > nowMs) ||
-      Date.now() - Date.parse(current.endIso) > 0
+      nowMs - Date.parse(current.startIso) > 10 * 60_000 ||
+      nowMs >= Date.parse(current.endIso)
     ) {
       activeAlert = null;
       windowManager.hideAlert();
@@ -589,6 +613,8 @@ function runSchedulerTick(): void {
         !m.isAllDay &&
         m.userResponseStatus !== 'declined' &&
         m.importance.pinned !== 'muted' &&
+        m.userAction !== 'joined' &&
+        m.userAction !== 'already-in' &&
         m.userAction !== 'skipped' &&
         m.status !== 'ended'
     ) ?? null;
@@ -650,12 +676,14 @@ function resolveEventAction(eventId: string, action: 'joined' | 'already-in' | '
     openSafeExternal(meeting.htmlLink);
   }
 
-  if (activeAlert?.isTest) {
+  if (activeAlert?.isTest && activeAlert.meeting.id === eventId) {
     activeAlert = null;
     windowManager.hideAlert();
     broadcastSnapshot();
     return;
   }
+
+  const alreadyRecorded = store.getEventAction(eventId).action === action;
 
   store.setEventAction(eventId, (prev) => ({
     ...prev,
@@ -663,7 +691,7 @@ function resolveEventAction(eventId: string, action: 'joined' | 'already-in' | '
     snoozedUntil: undefined
   }));
 
-  if (meeting) {
+  if (meeting && !alreadyRecorded) {
     const updated = recordMeetingOutcome(
       store.getLearning(),
       meeting,
@@ -703,21 +731,32 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('mp:snooze-meeting', (_e, eventId: string, minutes: number) => {
-    if (activeAlert?.isTest) {
+    if (activeAlert?.isTest && activeAlert.meeting.id === eventId) {
       activeAlert = null;
       windowManager.hideAlert();
       broadcastSnapshot();
       return;
     }
+    const snoozedStage =
+      activeAlert && !activeAlert.isTest && activeAlert.meeting.id === eventId
+        ? activeAlert.stage
+        : null;
     store.setEventAction(eventId, (prev) => ({
       ...prev,
       snoozedUntil: Date.now() + Math.max(1, minutes) * 60_000,
-      snoozeCount: prev.snoozeCount + 1
+      snoozeCount: prev.snoozeCount + 1,
+      headsUpFired: snoozedStage === 'heads-up' ? false : prev.headsUpFired,
+      takeoverFired: false
     }));
     if (activeAlert?.meeting.id === eventId) {
       activeAlert = null;
       windowManager.hideAlert();
     }
+    runSchedulerTick();
+  });
+
+  ipcMain.handle('mp:clear-meeting-action', (_e, eventId: string) => {
+    store.clearEventAction(eventId);
     runSchedulerTick();
   });
 
@@ -752,7 +791,7 @@ function registerIpcHandlers(): void {
     await syncCalendar();
   });
 
-  ipcMain.handle('mp:connect-google', async () => {
+  ipcMain.handle('mp:connect-google', async (_e, loginHint?: string) => {
     try {
       activeAuthAbortController?.abort();
       const controller = new AbortController();
@@ -766,7 +805,8 @@ function registerIpcHandlers(): void {
         clientId,
         clientSecret,
         (url) => shell.openExternal(url),
-        controller.signal
+        controller.signal,
+        loginHint
       );
       if (activeAuthAbortController === controller) {
         activeAuthAbortController = null;
@@ -856,8 +896,8 @@ function registerIpcHandlers(): void {
     broadcastSnapshot();
   });
 
-  ipcMain.handle('mp:open-dashboard', () => {
-    windowManager.openDashboard(true);
+  ipcMain.handle('mp:open-dashboard', (_e, tab?: string) => {
+    windowManager.openDashboard(true, tab);
   });
 
   ipcMain.handle('mp:reset-learning', () => {
@@ -978,6 +1018,15 @@ void app.whenReady().then(async () => {
 
   await syncCalendar();
   updater.startPeriodicChecks();
+
+  powerMonitor.on('resume', () => {
+    void syncCalendar();
+    runSchedulerTick();
+  });
+  powerMonitor.on('unlock-screen', () => {
+    void syncCalendar();
+    runSchedulerTick();
+  });
 
   // 1-second precision tick for countdowns & escalation
   setInterval(() => {
