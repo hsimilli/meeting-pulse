@@ -1,3 +1,6 @@
+export const DEFAULT_GOOGLE_WEB_CLIENT_ID =
+  '257780019984-du1dml4dhbkdib9cbren2lqvo4c7m1vd.apps.googleusercontent.com';
+
 const OAUTH_STATE_KEY = 'mp_mobile_oauth_state';
 
 export interface MobileTokenResult {
@@ -6,8 +9,8 @@ export interface MobileTokenResult {
   email: string;
 }
 
-export function startGoogleWebSignIn(webClientId: string): void {
-  const clientId = webClientId.trim();
+export function startGoogleWebSignIn(webClientId = DEFAULT_GOOGLE_WEB_CLIENT_ID): void {
+  const clientId = (webClientId || DEFAULT_GOOGLE_WEB_CLIENT_ID).trim();
   if (!clientId) {
     throw new Error('Enter a Google Web OAuth Client ID first.');
   }

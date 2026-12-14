@@ -1,4 +1,5 @@
 import { CalendarOption, LearningState, MeetingUserAction } from '../shared/types';
+import { DEFAULT_GOOGLE_WEB_CLIENT_ID } from './googleWebAuth';
 import { createDefaultLearningState, EventActionState } from './mobileDefaults';
 
 const STORAGE_KEY = 'meetingpulse_mobile_state_v1';
@@ -31,7 +32,7 @@ export interface MobilePersistedState {
 export function loadMobileState(): MobilePersistedState {
   const fallback: MobilePersistedState = {
     mode: 'demo',
-    webClientId: '',
+    webClientId: DEFAULT_GOOGLE_WEB_CLIENT_ID,
     userEmail: 'alex.morgan@acme-workspace.com',
     accounts: [],
     learningByMode: {
@@ -51,6 +52,7 @@ export function loadMobileState(): MobilePersistedState {
     return {
       ...fallback,
       ...parsed,
+      webClientId: parsed.webClientId?.trim() || DEFAULT_GOOGLE_WEB_CLIENT_ID,
       accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
       learningByMode: {
         demo: parsed.learningByMode?.demo ?? fallback.learningByMode.demo,

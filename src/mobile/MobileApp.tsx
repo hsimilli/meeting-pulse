@@ -36,7 +36,11 @@ import {
   CalendarEvent,
   EnrichedMeeting
 } from '../shared/types';
-import { consumeGoogleWebRedirect, startGoogleWebSignIn } from './googleWebAuth';
+import {
+  consumeGoogleWebRedirect,
+  DEFAULT_GOOGLE_WEB_CLIENT_ID,
+  startGoogleWebSignIn
+} from './googleWebAuth';
 import {
   applyMobileAction,
   loadMobileState,
@@ -421,6 +425,37 @@ export function MobileApp() {
 
         {tab === 'today' && (
           <>
+            {state.accounts.length === 0 && (
+              <div
+                className="m-card"
+                style={{
+                  background:
+                    'linear-gradient(145deg, rgba(16, 185, 129, 0.16), rgba(59, 130, 246, 0.16))',
+                  borderColor: 'rgba(16, 185, 129, 0.4)'
+                }}
+              >
+                <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 4 }}>
+                  Connect your Google Calendar
+                </div>
+                <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 10 }}>
+                  Sign in in one tap to see your work &amp; personal calendars on your phone.
+                </div>
+                <button
+                  className="m-btn m-btn-primary"
+                  style={{ width: '100%' }}
+                  onClick={() => {
+                    try {
+                      startGoogleWebSignIn(clientIdDraft || DEFAULT_GOOGLE_WEB_CLIENT_ID);
+                    } catch (err) {
+                      setSyncMsg(err instanceof Error ? err.message : String(err));
+                    }
+                  }}
+                >
+                  Sign in with Google
+                </button>
+              </div>
+            )}
+
             {nextMeeting ? (
               <div className="m-card m-hero">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
@@ -575,30 +610,13 @@ export function MobileApp() {
                 Connect both your work Google Workspace account and personal @gmail.com account directly on your phone.
               </p>
 
-              <div style={{ marginBottom: 10 }}>
-                <label style={{ display: 'block', fontSize: 11.5, color: 'var(--text-secondary)', marginBottom: 5 }}>
-                  Google Web OAuth Client ID
-                </label>
-                <input
-                  className="m-input"
-                  value={clientIdDraft}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setClientIdDraft(val);
-                    updateState((prev) => ({ ...prev, webClientId: val.trim() }));
-                  }}
-                  placeholder="...apps.googleusercontent.com (Web application type)"
-                />
-              </div>
-
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button
                   className="m-btn m-btn-primary"
                   style={{ flex: 1 }}
-                  disabled={!clientIdDraft.trim()}
                   onClick={() => {
                     try {
-                      startGoogleWebSignIn(clientIdDraft);
+                      startGoogleWebSignIn(clientIdDraft || DEFAULT_GOOGLE_WEB_CLIENT_ID);
                     } catch (err) {
                       setSyncMsg(err instanceof Error ? err.message : String(err));
                     }
@@ -621,20 +639,30 @@ export function MobileApp() {
 
               <details style={{ marginTop: 12, fontSize: 12, color: 'var(--text-secondary)' }}>
                 <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--text-primary)' }}>
-                  One-time Mobile Web Client setup (30s)
+                  Advanced: Custom Web Client ID (built-in active)
                 </summary>
-                <ol style={{ paddingLeft: 18, marginTop: 8, display: 'flex', flexDirection: 'column', gap: 5 }}>
-                  <li>
-                    Open Google Cloud Credentials in project <strong>meeting-pulse-517709</strong> and click <strong>Create Credentials → OAuth client ID → Web application</strong>.
-                  </li>
-                  <li>
-                    Add Authorized JavaScript origin: <code>{window.location.origin}</code>
-                  </li>
-                  <li>
-                    Add Authorized redirect URI: <code>{`${window.location.origin}${window.location.pathname}`}</code>
-                  </li>
-                  <li>Paste the generated Web Client ID above and tap <strong>Sign in with Google</strong>.</li>
-                </ol>
+                <div style={{ marginTop: 10 }}>
+                  <label style={{ display: 'block', fontSize: 11.5, color: 'var(--text-secondary)', marginBottom: 5 }}>
+                    Google Web OAuth Client ID
+                  </label>
+                  <input
+                    className="m-input"
+                    value={clientIdDraft}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setClientIdDraft(val);
+                      updateState((prev) => ({
+                        ...prev,
+                        webClientId: val.trim() || DEFAULT_GOOGLE_WEB_CLIENT_ID
+                      }));
+                    }}
+                    placeholder={DEFAULT_GOOGLE_WEB_CLIENT_ID}
+                  />
+                  <div style={{ fontSize: 11.5, marginTop: 8 }}>
+                    Origin: <code>{window.location.origin}</code> · Redirect:{' '}
+                    <code>{`${window.location.origin}${window.location.pathname}`}</code>
+                  </div>
+                </div>
               </details>
             </div>
 
