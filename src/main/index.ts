@@ -85,6 +85,7 @@ let syncStatus: SyncStatus = {
 };
 let activeAlert: AlertPayload | null = null;
 let activeBriefing: BriefingPayload | null = null;
+let hasMiniBarMeeting = false;
 let lastActivitySampleMs = 0;
 let bundledOAuth: BundledOAuthConfig = { clientId: '', clientSecret: '' };
 let activeAuthAbortController: AbortController | null = null;
@@ -94,6 +95,20 @@ let firebaseBridge: FirebaseDesktopBridge;
 let syncPending = false;
 let lastBroadcastDigest = '';
 let lastBroadcastAt = 0;
+
+function syncMiniBarVisibility(): void {
+  if (!windowManager) return;
+  const shouldShow =
+    hasMiniBarMeeting &&
+    !activeAlert &&
+    !activeBriefing &&
+    !windowManager.isDashboardVisible();
+  if (shouldShow) {
+    windowManager.showMiniBar();
+  } else {
+    windowManager.hideMiniBar();
+  }
+}
 
 function openSafeExternal(url?: string): void {
   const safe = sanitizeExternalUrl(url);
@@ -565,12 +580,7 @@ function runSchedulerTick(): void {
     store.setEventAction(id, (prev) => ({ ...prev, takeoverFired: true }));
   }
 
-  // Mini-bar show/hide
-  if (evalResult.miniBarMeeting && !activeAlert) {
-    windowManager.showMiniBar();
-  } else {
-    windowManager.hideMiniBar();
-  }
+  hasMiniBarMeeting = Boolean(evalResult.miniBarMeeting);
 
   // Fire alert if needed
   if (evalResult.alertToFire) {
@@ -631,6 +641,8 @@ function runSchedulerTick(): void {
     }
   }
 
+  syncMiniBarVisibility();
+
   const nextUpcoming =
     enrichedMeetings.find(
       (m) =>
@@ -677,6 +689,7 @@ function triggerTestAlert(stage: 'heads-up' | 'takeover'): void {
     isTest: true
   };
   windowManager.showAlert(stage);
+  syncMiniBarVisibility();
   broadcastSnapshot();
 }
 
@@ -685,6 +698,7 @@ function triggerManualBriefing(period?: 'morning' | 'afternoon'): void {
   const chosen = period ?? (hour < 12 ? 'morning' : 'afternoon');
   activeBriefing = buildBriefingPayload(chosen, enrichedMeetings, Date.now());
   windowManager.showBriefing();
+  syncMiniBarVisibility();
   broadcastSnapshot();
 }
 
@@ -703,6 +717,7 @@ function resolveEventAction(eventId: string, action: 'joined' | 'already-in' | '
   if (activeAlert?.isTest && activeAlert.meeting.id === eventId) {
     activeAlert = null;
     windowManager.hideAlert();
+    syncMiniBarVisibility();
     broadcastSnapshot();
     return;
   }
@@ -759,6 +774,7 @@ function registerIpcHandlers(): void {
     if (activeAlert?.isTest && activeAlert.meeting.id === eventId) {
       activeAlert = null;
       windowManager.hideAlert();
+      syncMiniBarVisibility();
       broadcastSnapshot();
       return;
     }
@@ -924,6 +940,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('mp:dismiss-briefing', () => {
     activeBriefing = null;
     windowManager.hideBriefing();
+    syncMiniBarVisibility();
     broadcastSnapshot();
   });
 
@@ -1021,7 +1038,10 @@ void app.whenReady().then(async () => {
 
   windowManager = new WindowManager({
     getMiniBarPosition: () => store.getMiniBarPosition(),
-    setMiniBarPosition: (pos) => store.setMiniBarPosition(pos)
+    setMiniBarPosition: (pos) => store.setMiniBarPosition(pos),
+    getHeadsUpPosition: () => store.getHeadsUpPosition(),
+    setHeadsUpPosition: (pos) => store.setHeadsUpPosition(pos),
+    onDashboardVisibilityChange: () => syncMiniBarVisibility()
   });
 
   updater = new AppUpdaterController(app.getVersion(), app.isPackaged, () => {

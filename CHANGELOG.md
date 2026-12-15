@@ -2,6 +2,13 @@
 
 All notable changes to MeetingPulse are documented here in plain, human-readable language.
 
+## [1.6.0]
+
+- **Unified Google Sign-In:** Consolidated Desktop OAuth into the single `meeting-pulse-app` cloud project for simpler, consistent sign-in across Windows and Phone.
+- **Draggable Countdown Pill & Reminder Card:** Moving either the floating countdown pill or the early reminder card (with Snooze buttons) now remembers your chosen screen position across ticks, restarts, and multiple monitors.
+- **Cleaner Screen Focus:** The floating countdown pill now hides automatically whenever the main MeetingPulse window, reminder card, full-screen alert, or daily briefing is open.
+- **Friendlier Everyday Copy & Cloud Controls:** Simplified UI labels into plain English, added a **Phone Pairing Account** selector for multi-account setups, added **Privacy Policy**, **Terms**, and **Support** links, and added 1-click **Delete Cloud Data** on both Desktop and Mobile.
+
 ## [1.5.0]
 
 - Replaced third-party push relays with built-in Cloud Sync and native background phone notifications.

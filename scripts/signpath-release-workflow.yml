@@ -1,0 +1,116 @@
+name: Build, Sign (SignPath), and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and attach signed binaries to (e.g. v1.6.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-unsigned:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Configure bundled OAuth client (if provided)
+        shell: pwsh
+        env:
+          GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+        run: |
+          if ($env:GOOGLE_OAUTH_CLIENT_ID -and $env:GOOGLE_OAUTH_CLIENT_SECRET) {
+            @{
+              clientId = $env:GOOGLE_OAUTH_CLIENT_ID
+              clientSecret = $env:GOOGLE_OAUTH_CLIENT_SECRET
+            } | ConvertTo-Json | Set-Content -Path oauth.config.json -Encoding UTF8
+          }
+
+      - name: Prepare assets and build Windows installers
+        run: |
+          node scripts/prepare-release.js
+          npm run build
+          npx electron-builder --win --publish never
+
+      - name: Upload unsigned Windows installers for SignPath
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-installers
+          path: |
+            release/MeetingPulse-Setup-*.exe
+            release/MeetingPulse-*-Portable.exe
+          if-no-files-found: error
+
+  sign-and-publish:
+    needs: build-unsigned
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download unsigned installers
+        uses: actions/download-artifact@v4
+        with:
+          name: unsigned-windows-installers
+          path: unsigned
+
+      - name: Submit signing request to SignPath
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: meeting-pulse
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: default
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Regenerate updater metadata for signed installer
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem -Path signed -Filter "MeetingPulse-Setup-*.exe" | Select-Object -First 1
+          if (-not $setup) { throw "Signed Setup exe missing." }
+          npx --yes app-builder-bin --help 2>$null | Out-Null
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $version = $pkg.version
+          $sha512 = [Convert]::ToBase64String([System.Security.Cryptography.SHA512]::Create().ComputeHash([IO.File]::ReadAllBytes($setup.FullName)))
+          $size = $setup.Length
+          $date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+          $yml = @(
+            "version: $version",
+            "files:",
+            "  - url: $($setup.Name)",
+            "    sha512: $sha512",
+            "    size: $size",
+            "path: $($setup.Name)",
+            "sha512: $sha512",
+            "releaseDate: '$date'",
+            ""
+          ) -join "`n"
+          Set-Content -Path signed/latest.yml -Value $yml -Encoding UTF8
+
+      - name: Upload signed assets to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          files: signed/*

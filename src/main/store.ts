@@ -54,6 +54,7 @@ export interface PersistedState {
   };
   eventActions: Record<string, EventActionState>;
   miniBarPosition?: { x: number; y: number } | null;
+  headsUpPosition?: { x: number; y: number } | null;
 }
 
 export function createDefaultMobilePushSettings(): MobilePushSettings {
@@ -302,6 +303,14 @@ export function mergePersistedState(raw: unknown): PersistedState {
       Number.isFinite(obj.miniBarPosition.x) &&
       Number.isFinite(obj.miniBarPosition.y)
         ? { x: Math.round(obj.miniBarPosition.x), y: Math.round(obj.miniBarPosition.y) }
+        : null,
+    headsUpPosition:
+      obj.headsUpPosition &&
+      typeof obj.headsUpPosition.x === 'number' &&
+      typeof obj.headsUpPosition.y === 'number' &&
+      Number.isFinite(obj.headsUpPosition.x) &&
+      Number.isFinite(obj.headsUpPosition.y)
+        ? { x: Math.round(obj.headsUpPosition.x), y: Math.round(obj.headsUpPosition.y) }
         : null
   };
 }
@@ -628,6 +637,35 @@ export class StateStore {
       this.state.miniBarPosition = { x: Math.round(pos.x), y: Math.round(pos.y) };
     } else {
       this.state.miniBarPosition = null;
+    }
+    this.save();
+  }
+
+  getHeadsUpPosition(): { x: number; y: number } | null {
+    const p = this.state.headsUpPosition;
+    if (
+      p &&
+      typeof p.x === 'number' &&
+      typeof p.y === 'number' &&
+      Number.isFinite(p.x) &&
+      Number.isFinite(p.y)
+    ) {
+      return { x: Math.round(p.x), y: Math.round(p.y) };
+    }
+    return null;
+  }
+
+  setHeadsUpPosition(pos: { x: number; y: number } | null): void {
+    if (
+      pos &&
+      typeof pos.x === 'number' &&
+      typeof pos.y === 'number' &&
+      Number.isFinite(pos.x) &&
+      Number.isFinite(pos.y)
+    ) {
+      this.state.headsUpPosition = { x: Math.round(pos.x), y: Math.round(pos.y) };
+    } else {
+      this.state.headsUpPosition = null;
     }
     this.save();
   }

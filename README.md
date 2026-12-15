@@ -30,3 +30,10 @@ npm test
 npm run build
 npm start
 ```
+
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Committers & Reviewers / Approvers:** Repository maintainer (`hsimilli`)
+- **Privacy Policy:** https://meeting-pulse-app.web.app/privacy

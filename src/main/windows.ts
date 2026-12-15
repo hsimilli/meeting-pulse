@@ -1,17 +1,21 @@
 import { app, BrowserWindow, nativeImage, screen } from 'electron';
 import * as path from 'path';
 import { createTrayIconPng } from './pngIcon';
-import { MiniBarPosition, resolveMiniBarBounds } from './windowBounds';
+import { resolveHeadsUpBounds, resolveMiniBarBounds, WindowPosition } from './windowBounds';
 
 export interface WindowManagerOptions {
-  getMiniBarPosition?: () => MiniBarPosition | null;
-  setMiniBarPosition?: (pos: MiniBarPosition) => void;
+  getMiniBarPosition?: () => WindowPosition | null;
+  setMiniBarPosition?: (pos: WindowPosition) => void;
+  getHeadsUpPosition?: () => WindowPosition | null;
+  setHeadsUpPosition?: (pos: WindowPosition) => void;
+  onDashboardVisibilityChange?: () => void;
 }
 
 export class WindowManager {
   private dashboardWin: BrowserWindow | null = null;
   private miniBarWin: BrowserWindow | null = null;
   private miniBarSaveTimer: NodeJS.Timeout | null = null;
+  private headsUpSaveTimer: NodeJS.Timeout | null = null;
   private alertWin: BrowserWindow | null = null;
   private currentAlertStage: 'heads-up' | 'takeover' | null = null;
   private scrimWins: BrowserWindow[] = [];
@@ -68,6 +72,15 @@ export class WindowManager {
     void win.loadFile(indexPath, { hash: `/${hashRoute}` });
   }
 
+  isDashboardVisible(): boolean {
+    return Boolean(
+      this.dashboardWin &&
+        !this.dashboardWin.isDestroyed() &&
+        this.dashboardWin.isVisible() &&
+        !this.dashboardWin.isMinimized()
+    );
+  }
+
   openDashboard(show = true, tab?: string): BrowserWindow {
     if (this.dashboardWin && !this.dashboardWin.isDestroyed()) {
       if (tab) {
@@ -77,6 +90,7 @@ export class WindowManager {
         if (this.dashboardWin.isMinimized()) this.dashboardWin.restore();
         this.dashboardWin.show();
         this.dashboardWin.focus();
+        this.options.onDashboardVisibilityChange?.();
       }
       return this.dashboardWin;
     }
@@ -101,6 +115,13 @@ export class WindowManager {
         win.hide();
       }
     });
+
+    const notifyVisibility = () => this.options.onDashboardVisibilityChange?.();
+    win.on('show', notifyVisibility);
+    win.on('hide', notifyVisibility);
+    win.on('minimize', notifyVisibility);
+    win.on('restore', notifyVisibility);
+    win.on('closed', notifyVisibility);
 
     win.once('ready-to-show', () => {
       if (show && !win.isDestroyed()) {
@@ -206,31 +227,55 @@ export class WindowManager {
       this.closeScrims();
       const width = 430;
       const height = 248;
-      const x = primary.workArea.x + primary.workArea.width - width - 18;
-      const y = primary.workArea.y + 18;
 
       if (this.alertWin && !this.alertWin.isDestroyed()) {
+        // Preserve the user's dragged card position instead of snapping back on every tick
         this.alertWin.setIgnoreMouseEvents(false);
-        this.alertWin.setBounds({ x, y, width, height });
         this.alertWin.setAlwaysOnTop(true, 'screen-saver');
-        this.alertWin.showInactive();
+        if (!this.alertWin.isVisible()) {
+          this.alertWin.showInactive();
+        }
         return;
       }
 
-      const win = new BrowserWindow({
+      const bounds = resolveHeadsUpBounds(
+        this.options.getHeadsUpPosition?.(),
+        screen.getAllDisplays(),
+        primary.workArea,
         width,
-        height,
-        x,
-        y,
+        height
+      );
+
+      const win = new BrowserWindow({
+        width: bounds.width,
+        height: bounds.height,
+        x: bounds.x,
+        y: bounds.y,
         frame: false,
         transparent: true,
         resizable: false,
+        movable: true,
         skipTaskbar: true,
         show: false,
         alwaysOnTop: true,
         webPreferences: this.createSafeWebPreferences(true)
       });
       this.applySecurityGuards(win);
+
+      const persistHeadsUpPosition = () => {
+        if (win.isDestroyed()) return;
+        const [px, py] = win.getPosition();
+        this.options.setHeadsUpPosition?.({ x: px, y: py });
+      };
+
+      win.on('moved', () => {
+        if (this.headsUpSaveTimer) clearTimeout(this.headsUpSaveTimer);
+        this.headsUpSaveTimer = setTimeout(() => {
+          this.headsUpSaveTimer = null;
+          persistHeadsUpPosition();
+        }, 200);
+      });
+      win.on('close', persistHeadsUpPosition);
 
       win.setAlwaysOnTop(true, 'screen-saver');
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });

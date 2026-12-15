@@ -117,7 +117,7 @@ export function AlertView({ snapshot }: Props) {
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+        <div className="no-drag" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
           <button
             className="btn btn-primary btn-sm"
             style={{ flex: 1 }}

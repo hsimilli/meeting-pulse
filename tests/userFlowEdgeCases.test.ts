@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { recordMeetingOutcome, scoreMissRisk } from '../src/main/learning';
 import { evaluateSchedulerTick } from '../src/main/scheduler';
 import { createDefaultLearningState, createDefaultSettings, StateStore } from '../src/main/store';
-import { resolveMiniBarBounds } from '../src/main/windowBounds';
+import { resolveHeadsUpBounds, resolveMiniBarBounds } from '../src/main/windowBounds';
 import { buildWebPushMulticastPayload } from '../functions/src/pushLogic';
 import { CloudEventAction, CloudUpcomingMeeting, selectUpcomingActionableMeetings } from '../src/mobile/cloudMeetings';
 import { getNextActionableMeeting } from '../src/renderer/utils';
@@ -282,5 +282,20 @@ describe('v1.3 user flow & edge-case fixes', () => {
       primary
     );
     expect(unplugged).toEqual({ x: 740, y: 8, width: 440, height: 50 });
+
+    // Reminder card position persists cleanly and falls back to top-right
+    store2.setHeadsUpPosition({ x: 2400, y: 80 });
+    const store3 = new StateStore(tmpDir, undefined, { allowPlaintextTokenFallback: true });
+    expect(store3.getHeadsUpPosition()).toEqual({ x: 2400, y: 80 });
+    expect(
+      resolveHeadsUpBounds(
+        store3.getHeadsUpPosition(),
+        [{ workArea: primary }, { workArea: secondary }],
+        primary
+      )
+    ).toEqual({ x: 2400, y: 80, width: 430, height: 248 });
+    expect(
+      resolveHeadsUpBounds(store3.getHeadsUpPosition(), [{ workArea: primary }], primary)
+    ).toEqual({ x: 1472, y: 18, width: 430, height: 248 });
   });
 });
