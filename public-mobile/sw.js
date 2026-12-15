@@ -1,4 +1,4 @@
-const CACHE_NAME = 'meetingpulse-mobile-v12';
+const CACHE_NAME = 'meetingpulse-mobile-v13';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -93,7 +93,8 @@ self.addEventListener('fetch', (event) => {
     url.pathname === '/terms' ||
     url.pathname === '/terms.html' ||
     url.pathname === '/support' ||
-    url.pathname === '/support.html'
+    url.pathname === '/support.html' ||
+    /^\/google[a-f0-9]+\.html$/i.test(url.pathname)
   ) {
     event.respondWith(fetch(req, { cache: 'no-store' }));
     return;

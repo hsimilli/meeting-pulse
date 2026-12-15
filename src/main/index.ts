@@ -1019,7 +1019,10 @@ void app.whenReady().then(async () => {
     decrypt: (cipher) => safeStorage.decryptString(Buffer.from(cipher, 'base64'))
   });
 
-  windowManager = new WindowManager();
+  windowManager = new WindowManager({
+    getMiniBarPosition: () => store.getMiniBarPosition(),
+    setMiniBarPosition: (pos) => store.setMiniBarPosition(pos)
+  });
 
   updater = new AppUpdaterController(app.getVersion(), app.isPackaged, () => {
     rebuildTrayMenu();

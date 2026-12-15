@@ -53,6 +53,7 @@ export interface PersistedState {
     afternoon?: string;
   };
   eventActions: Record<string, EventActionState>;
+  miniBarPosition?: { x: number; y: number } | null;
 }
 
 export function createDefaultMobilePushSettings(): MobilePushSettings {
@@ -293,7 +294,15 @@ export function mergePersistedState(raw: unknown): PersistedState {
     firebaseAuthEncrypted: obj.firebaseAuthEncrypted,
     firebaseAuthPlain: obj.firebaseAuthPlain,
     lastBriefingDateKeys: obj.lastBriefingDateKeys ?? {},
-    eventActions: obj.eventActions ?? {}
+    eventActions: obj.eventActions ?? {},
+    miniBarPosition:
+      obj.miniBarPosition &&
+      typeof obj.miniBarPosition.x === 'number' &&
+      typeof obj.miniBarPosition.y === 'number' &&
+      Number.isFinite(obj.miniBarPosition.x) &&
+      Number.isFinite(obj.miniBarPosition.y)
+        ? { x: Math.round(obj.miniBarPosition.x), y: Math.round(obj.miniBarPosition.y) }
+        : null
   };
 }
 
@@ -591,6 +600,35 @@ export class StateStore {
 
   markBriefingShown(period: 'morning' | 'afternoon', dateKey: string): void {
     this.state.lastBriefingDateKeys[period] = dateKey;
+    this.save();
+  }
+
+  getMiniBarPosition(): { x: number; y: number } | null {
+    const p = this.state.miniBarPosition;
+    if (
+      p &&
+      typeof p.x === 'number' &&
+      typeof p.y === 'number' &&
+      Number.isFinite(p.x) &&
+      Number.isFinite(p.y)
+    ) {
+      return { x: Math.round(p.x), y: Math.round(p.y) };
+    }
+    return null;
+  }
+
+  setMiniBarPosition(pos: { x: number; y: number } | null): void {
+    if (
+      pos &&
+      typeof pos.x === 'number' &&
+      typeof pos.y === 'number' &&
+      Number.isFinite(pos.x) &&
+      Number.isFinite(pos.y)
+    ) {
+      this.state.miniBarPosition = { x: Math.round(pos.x), y: Math.round(pos.y) };
+    } else {
+      this.state.miniBarPosition = null;
+    }
     this.save();
   }
 }

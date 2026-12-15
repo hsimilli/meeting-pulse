@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { recordMeetingOutcome, scoreMissRisk } from '../src/main/learning';
 import { evaluateSchedulerTick } from '../src/main/scheduler';
 import { createDefaultLearningState, createDefaultSettings, StateStore } from '../src/main/store';
+import { resolveMiniBarBounds } from '../src/main/windowBounds';
 import { buildWebPushMulticastPayload } from '../functions/src/pushLogic';
 import { CloudEventAction, CloudUpcomingMeeting, selectUpcomingActionableMeetings } from '../src/mobile/cloudMeetings';
 import { getNextActionableMeeting } from '../src/renderer/utils';
@@ -252,5 +253,34 @@ describe('v1.3 user flow & edge-case fixes', () => {
 
     const result = selectUpcomingActionableMeetings(meetings, actions, nowMs);
     expect(result.map((m) => m.eventId)).toEqual(['next', 'later']);
+  });
+
+  it('persists Mini-Bar position across restarts and clamps safely to connected displays', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-minibar-pos-'));
+    const store1 = new StateStore(tmpDir, undefined, { allowPlaintextTokenFallback: true });
+    expect(store1.getMiniBarPosition()).toBeNull();
+
+    store1.setMiniBarPosition({ x: 2150, y: 120 });
+    const store2 = new StateStore(tmpDir, undefined, { allowPlaintextTokenFallback: true });
+    expect(store2.getMiniBarPosition()).toEqual({ x: 2150, y: 120 });
+
+    const primary = { x: 0, y: 0, width: 1920, height: 1040 };
+    const secondary = { x: 1920, y: 0, width: 1920, height: 1040 };
+
+    // Keeps user-dragged position on secondary display
+    const onSecond = resolveMiniBarBounds(
+      store2.getMiniBarPosition(),
+      [{ workArea: primary }, { workArea: secondary }],
+      primary
+    );
+    expect(onSecond).toEqual({ x: 2150, y: 120, width: 440, height: 50 });
+
+    // Falls back cleanly to primary top-center if secondary monitor is disconnected
+    const unplugged = resolveMiniBarBounds(
+      store2.getMiniBarPosition(),
+      [{ workArea: primary }],
+      primary
+    );
+    expect(unplugged).toEqual({ x: 740, y: 8, width: 440, height: 50 });
   });
 });

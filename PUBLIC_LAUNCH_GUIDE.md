@@ -1,63 +1,63 @@
-# Public Launch Guide — MeetingPulse
+# Public Launch Guide — MeetingPulse (Windows + Phone Companion)
 
 This checklist covers everything needed to move **MeetingPulse** from private testing (`100` test-user cap) to a general public release.
 
 ---
 
-## 1. Google OAuth App Verification (Required for Public Users)
+## 1. Unify Everything Into 1 Google Cloud Project (`meeting-pulse-app`)
 
-Right now, your Google OAuth consent screen is in **Testing** mode, so anyone outside your approved tester list sees `Error 403: access_denied`. Moving to **In Production** allows any Gmail or Google Workspace user to sign in.
+Previously your Desktop OAuth Client (`257780019984-...`) lived in a different Google Cloud project from Firebase (`meeting-pulse-app`, `824090423590`). Putting the Desktop OAuth Client inside **`meeting-pulse-app`** keeps Hosting, Auth, Firestore, Functions, and Google Calendar OAuth all in one place:
 
-### Which domain to use (`https://meeting-pulse-app.web.app`)
-You **can** use `https://meeting-pulse-app.web.app` as your official domain — Google accepts `*.web.app` as long as **your Google account verifies ownership in Google Search Console** and uses matching `https://meeting-pulse-app.web.app/...` URLs everywhere below.
-
-> **Important 2-project note:** Your Windows Desktop OAuth Client (`257780019984-...`) lives in Google Cloud Project `257780019984`, while Hosting/Auth/Firestore live in Firebase project `meeting-pulse-app` (`824090423590`). You can either verify `https://meeting-pulse-app.web.app` under your account in Search Console and submit project `257780019984` for OAuth verification, **or** create a Desktop OAuth Client inside `meeting-pulse-app` so everything lives in one project.
-
-### URLs already live for your OAuth submission
-- **Application homepage:** `https://meeting-pulse-app.web.app/support`
-- **Privacy Policy URL:** `https://meeting-pulse-app.web.app/privacy`
-- **Terms of Service URL:** `https://meeting-pulse-app.web.app/terms`
-- **Authorized domain:** `meeting-pulse-app.web.app`
-- **Scopes requested:** `openid`, `email`, `https://www.googleapis.com/auth/calendar.readonly`
-
-### Steps in Google Cloud & Search Console
-1. Verify `https://meeting-pulse-app.web.app/` in [Google Search Console](https://search.google.com/search-console) (if asked for a meta tag or file, let me know and I'll add it to `public-mobile/support.html` and redeploy).
-2. Open **Google Auth Platform → Branding / Audience** in [Google Cloud Console](https://console.cloud.google.com/apis/credentials/consent):
-   - Set **Homepage link**, **Privacy policy link**, and **Terms of service link** to the URLs above.
-   - Click **Publish App** (switches from Testing to Production and opens **Verification Center**).
-3. Record a short unlisted **YouTube demo video** (~60s) showing:
-   - Clicking **Sign in with Google** inside MeetingPulse Desktop.
-   - The Google OAuth consent screen clearly showing the `client_id` in the browser URL bar and `See and download any calendar you can access using your Google Calendar` permission.
-   - Selecting calendars and seeing upcoming meetings appear read-only in the app.
-4. Scope justification text you can paste into Google's form:
-   > *"MeetingPulse is a personal meeting-punctuality assistant for Windows with a companion mobile push viewer. It requests read-only Google Calendar access (`calendar.readonly`) solely to display the user's upcoming meetings, detect start countdowns and video join links, and send timely reminders. Event data is never modified, sold, shared, or used for advertising."*
-5. Reply to any Google Trust & Safety review emails (and complete CASA Tier 2 verification if Google classifies `calendar.readonly` for your app under restricted/sensitive audit).
+1. **Enable Google Calendar API on `meeting-pulse-app`:**
+   https://console.cloud.google.com/apis/library/calendar-json.googleapis.com?project=meeting-pulse-app
+2. **Verify `https://meeting-pulse-app.web.app/` in Google Search Console:**
+   - The verification file (`google77d87a919966424f.html`) is already deployed at https://meeting-pulse-app.web.app/google77d87a919966424f.html — click **VERIFIËREN** in Search Console.
+3. **Configure OAuth Consent / Branding & Create the Unified Clients in `meeting-pulse-app`:**
+   - **Consent / Branding:** https://console.cloud.google.com/apis/credentials/consent?project=meeting-pulse-app
+     - **Application homepage:** `https://meeting-pulse-app.web.app/support`
+     - **Privacy Policy URL:** `https://meeting-pulse-app.web.app/privacy`
+     - **Terms of Service URL:** `https://meeting-pulse-app.web.app/terms`
+     - **Authorized domain:** `meeting-pulse-app.web.app`
+     - **Scopes:** `openid`, `email`, `https://www.googleapis.com/auth/calendar.readonly`
+   - **Create Desktop OAuth Client:** https://console.cloud.google.com/apis/credentials/oauthclient?project=meeting-pulse-app
+     - Choose **Desktop app** → name it `MeetingPulse Windows` → download the `client_secret_*.json` and run:
+       ```powershell
+       node scripts/prepare-release.js --client-json "C:\path\to\client_secret.json"
+       ```
+       *(Only after bundling this new Client ID do we record the YouTube demo video below so Google reviewers see the matching `client_id`!)*
 
 ---
 
-## 2. Windows Code Signing (Eliminate SmartScreen Warnings)
+## 2. Unlisted YouTube OAuth Demo Video (~45 Seconds)
 
-Public Windows downloads currently show Microsoft Defender SmartScreen's *"Windows protected your PC"* prompt because builds are unsigned.
+Record using Windows built-in Snipping Tool video recorder (**`Win + Shift + S`** → switch to the camera/video icon):
 
-### Recommended option: **Microsoft Azure Trusted Signing** (~$9.99/mo, fast individual/company validation)
-- Once you have a `.pfx` or Azure Trusted Signing profile:
-  - Set `WIN_CSC_LINK` and `WIN_CSC_KEY_PASSWORD` (or configure `build.win.azureSignOptions` in `package.json`), then run `npm run release`.
+1. **(0:00–0:10)** Open **MeetingPulse** on Windows → **Google Accounts** → click **Sign in with Google**.
+2. **(0:10–0:25)** Browser opens Google sign-in: briefly highlight the browser address bar showing your **`client_id=`** and the consent screen listing *"See and download any calendar you can access using your Google Calendar"*, then click **Continue / Allow**.
+3. **(0:25–0:40)** Return to MeetingPulse Desktop showing your connected account, calendar toggles, and live read-only upcoming meetings on **Today's Schedule**.
+4. **(0:40–0:45)** Show **Phone Alerts** QR code / synced countdown briefly, then stop recording, upload to YouTube as **Unlisted**, and paste the link into Google's OAuth Verification Center.
 
----
-
-## 3. Optional Custom Domain
-
-If you want a branded URL (e.g., `meetingpulse.app`) instead of `meeting-pulse-app.web.app`:
-1. Open [Firebase Hosting](https://console.firebase.google.com/project/meeting-pulse-app/hosting/sites) → **Add custom domain**.
-2. Point DNS `A`/`TXT` records at Firebase Hosting.
-3. Update `FIREBASE_HOSTING_URL` in `src/shared/firebaseConfig.ts` and `MOBILE_APP_URL` in `functions/src/pushLogic.ts`, rebuild, and redeploy.
+**Scope justification copy for Google's form:**
+> *"MeetingPulse is a personal meeting-punctuality assistant for Windows with a phone push companion. It requests read-only Google Calendar access (`calendar.readonly`) solely to display upcoming meetings, detect start countdowns and video join links, and send timely reminders. Event data is never modified, sold, shared, or used for advertising."*
 
 ---
 
-## 4. Future macOS Release Checklist
+## 3. Windows Code Signing (Free vs. Paid Options)
 
-Shipping a `.dmg` on macOS requires more than packaging:
-1. **Apple Developer Program ($99/year)** + **Developer ID Application** certificate + Apple **Notarization** (otherwise Gatekeeper blocks the app as *"damaged or from an unidentified developer"*).
-2. **macOS build machine** (either a Mac or a GitHub Actions `macos-latest` workflow, since Electron code signing & notarization cannot run on Windows).
-3. **Window-Focus Sensing (`src/main/activity.ts`):** Querying active window titles on macOS triggers the scary **Screen Recording** privacy permission dialog, and Accessibility APIs trigger another OS prompt. Replace PowerShell window inspection with bundle-ID-only checks (`NSWorkspace` frontmost app bundle ID + `CGEventSourceSecondsSinceLastEventType` idle time) so zero intrusive privacy prompts appear.
-4. **Full-Screen Alerts & Tray Icon:** Set `visibleOnAllWorkspaces` cleanly so takeover alerts appear over macOS full-screen Spaces, and provide a `Template` monochrome PNG icon for the macOS Menu Bar.
+Unsigned `.exe` downloads trigger Microsoft Defender SmartScreen (*"Windows protected your PC"*).
+
+### Free Options
+1. **Microsoft Store — Individual Developer ($0 free, recommended for public reach):**
+   - Microsoft waived the individual registration fee ($0, no credit card, ID selfie verification only): https://storedeveloper.microsoft.com
+   - Apps distributed via Microsoft Store are **signed automatically by Microsoft**, eliminating SmartScreen warnings on Windows 10/11 without buying a certificate.
+2. **SignPath Foundation ($0 free for open-source projects):**
+   - Free code signing via GitHub Actions if the repository remains open source and meets SignPath's OSS criteria: https://signpath.org
+
+### Paid Option (for standalone `.exe` auto-updater outside Microsoft Store)
+- **Microsoft Azure Trusted Signing** (~$9.99/mo): configure `WIN_CSC_LINK` / Azure Trusted Signing in `electron-builder` before running `npm run release`.
+
+---
+
+## 4. Custom Domain (Optional)
+
+`meetingpulse.app` is already registered by someone else, and `https://meeting-pulse-app.web.app` already qualifies for Google OAuth verification at **$0**. If you buy another available domain later (e.g., via Cloudflare/Namecheap), link it in [Firebase Hosting](https://console.firebase.google.com/project/meeting-pulse-app/hosting/sites) → **Add custom domain**.

@@ -1,15 +1,24 @@
 import { app, BrowserWindow, nativeImage, screen } from 'electron';
 import * as path from 'path';
 import { createTrayIconPng } from './pngIcon';
+import { MiniBarPosition, resolveMiniBarBounds } from './windowBounds';
+
+export interface WindowManagerOptions {
+  getMiniBarPosition?: () => MiniBarPosition | null;
+  setMiniBarPosition?: (pos: MiniBarPosition) => void;
+}
 
 export class WindowManager {
   private dashboardWin: BrowserWindow | null = null;
   private miniBarWin: BrowserWindow | null = null;
+  private miniBarSaveTimer: NodeJS.Timeout | null = null;
   private alertWin: BrowserWindow | null = null;
   private currentAlertStage: 'heads-up' | 'takeover' | null = null;
   private scrimWins: BrowserWindow[] = [];
   private briefingWin: BrowserWindow | null = null;
   private isQuitting = false;
+
+  constructor(private readonly options: WindowManagerOptions = {}) {}
 
   setQuitting(val: boolean): void {
     this.isQuitting = val;
@@ -112,14 +121,11 @@ export class WindowManager {
   }
 
   showMiniBar(): void {
-    const workArea = screen.getPrimaryDisplay().workArea;
     const width = 440;
     const height = 50;
-    const x = Math.round(workArea.x + (workArea.width - width) / 2);
-    const y = workArea.y + 8;
 
     if (this.miniBarWin && !this.miniBarWin.isDestroyed()) {
-      this.miniBarWin.setBounds({ x, y, width, height });
+      // Keep the user's dragged position intact instead of resetting to top-center on every tick
       this.miniBarWin.setAlwaysOnTop(true, 'screen-saver');
       if (!this.miniBarWin.isVisible()) {
         this.miniBarWin.showInactive();
@@ -127,11 +133,19 @@ export class WindowManager {
       return;
     }
 
-    const win = new BrowserWindow({
+    const bounds = resolveMiniBarBounds(
+      this.options.getMiniBarPosition?.(),
+      screen.getAllDisplays(),
+      screen.getPrimaryDisplay().workArea,
       width,
-      height,
-      x,
-      y,
+      height
+    );
+
+    const win = new BrowserWindow({
+      width: bounds.width,
+      height: bounds.height,
+      x: bounds.x,
+      y: bounds.y,
       frame: false,
       transparent: true,
       resizable: false,
@@ -145,6 +159,21 @@ export class WindowManager {
       webPreferences: this.createSafeWebPreferences(true)
     });
     this.applySecurityGuards(win);
+
+    const persistPosition = () => {
+      if (win.isDestroyed()) return;
+      const [px, py] = win.getPosition();
+      this.options.setMiniBarPosition?.({ x: px, y: py });
+    };
+
+    win.on('moved', () => {
+      if (this.miniBarSaveTimer) clearTimeout(this.miniBarSaveTimer);
+      this.miniBarSaveTimer = setTimeout(() => {
+        this.miniBarSaveTimer = null;
+        persistPosition();
+      }, 200);
+    });
+    win.on('close', persistPosition);
 
     win.setAlwaysOnTop(true, 'screen-saver');
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
