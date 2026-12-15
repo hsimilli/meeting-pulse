@@ -1,4 +1,4 @@
-import { Bell, Check, Cloud, Copy, Lock, RefreshCw, Smartphone } from 'lucide-react';
+import { Bell, Check, Cloud, Copy, Lock, RefreshCw, Smartphone, Trash2 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useEffect, useState } from 'react';
 import { AppSnapshot, MobilePushMode } from '../../shared/types';
@@ -8,13 +8,16 @@ interface Props {
 }
 
 export function MobileCompanionTab({ snapshot }: Props) {
-  const { settings, mobileAppUrl, cloudSync } = snapshot;
+  const { settings, mobileAppUrl, cloudSync, googleAccounts } = snapshot;
   const mobilePush = settings.mobilePush;
 
   const [mobileAppQr, setMobileAppQr] = useState<string>('');
   const [mobilePushMsg, setMobilePushMsg] = useState<string | null>(null);
   const [sendingTestPush, setSendingTestPush] = useState(false);
   const [syncingCloud, setSyncingCloud] = useState(false);
+  const [switchingAccount, setSwitchingAccount] = useState(false);
+  const [confirmDeleteCloud, setConfirmDeleteCloud] = useState(false);
+  const [deletingCloud, setDeletingCloud] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
   useEffect(() => {
@@ -138,6 +141,11 @@ export function MobileCompanionTab({ snapshot }: Props) {
                     ? `${cloudSync.registeredDevices} registered phone${cloudSync.registeredDevices === 1 ? '' : 's'}${cloudSync.lastSyncedAt ? ` · Last synced ${new Date(cloudSync.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`
                     : 'Sign in with the same Google account on your laptop and phone to link them.'}
               </div>
+              {googleAccounts.length > 1 && (
+                <div style={{ fontSize: 11, color: '#6ee7b7', marginTop: 2 }}>
+                  Syncing meetings from all {googleAccounts.length} connected Google accounts.
+                </div>
+              )}
             </div>
           </div>
 
@@ -154,6 +162,35 @@ export function MobileCompanionTab({ snapshot }: Props) {
             {syncingCloud ? 'Syncing...' : 'Sync Now'}
           </button>
         </div>
+
+        {googleAccounts.length > 1 && (
+          <div className="field-group">
+            <label className="field-label">Phone Pairing Account (receives all connected calendars)</label>
+            <select
+              className="input"
+              value={cloudSync.email || googleAccounts[0]?.email || ''}
+              disabled={switchingAccount}
+              onChange={async (e) => {
+                const target = e.target.value;
+                setSwitchingAccount(true);
+                setMobilePushMsg(`Switching phone sync to ${target}...`);
+                const res = await window.meetingPulse.setCloudSyncAccount(target);
+                setSwitchingAccount(false);
+                setMobilePushMsg(
+                  res.ok
+                    ? `Paired to ${target}. Sign in with ${target} on your phone.`
+                    : `Could not switch account: ${res.error}`
+                );
+              }}
+            >
+              {googleAccounts.map((acc) => (
+                <option key={acc.email} value={acc.email}>
+                  {acc.email}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <div className="field-group">
           <label className="field-label">When to Alert Your Phone</label>
@@ -232,6 +269,60 @@ export function MobileCompanionTab({ snapshot }: Props) {
           </button>
           {mobilePushMsg && (
             <span style={{ fontSize: 12, color: '#93c5fd' }}>{mobilePushMsg}</span>
+          )}
+        </div>
+
+        <div
+          style={{
+            marginTop: 14,
+            paddingTop: 12,
+            borderTop: '1px solid var(--border)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 10,
+            flexWrap: 'wrap'
+          }}
+        >
+          <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+            Need to wipe your synced phone data?
+          </span>
+          {!confirmDeleteCloud ? (
+            <button
+              className="btn btn-ghost btn-sm"
+              style={{ color: '#fda4af' }}
+              disabled={deletingCloud}
+              onClick={() => setConfirmDeleteCloud(true)}
+            >
+              <Trash2 size={12} />
+              Delete Cloud Data
+            </button>
+          ) : (
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                className="btn btn-danger btn-sm"
+                disabled={deletingCloud}
+                onClick={async () => {
+                  setDeletingCloud(true);
+                  const res = await window.meetingPulse.deleteCloudData();
+                  setDeletingCloud(false);
+                  setConfirmDeleteCloud(false);
+                  setMobilePushMsg(
+                    res.ok
+                      ? 'All synced cloud data permanently deleted.'
+                      : `Could not delete cloud data: ${res.error}`
+                  );
+                }}
+              >
+                {deletingCloud ? 'Deleting...' : 'Confirm Delete'}
+              </button>
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => setConfirmDeleteCloud(false)}
+              >
+                Cancel
+              </button>
+            </div>
           )}
         </div>
       </div>

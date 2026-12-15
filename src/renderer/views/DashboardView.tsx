@@ -1384,6 +1384,39 @@ export function DashboardView({ snapshot }: Props) {
                     </button>
                   </div>
                 </div>
+                <div
+                  style={{
+                    marginTop: 12,
+                    paddingTop: 10,
+                    borderTop: '1px solid var(--border)',
+                    display: 'flex',
+                    gap: 14,
+                    flexWrap: 'wrap',
+                    fontSize: 12
+                  }}
+                >
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: '2px 6px', fontSize: 12 }}
+                    onClick={() => void window.meetingPulse.openExternalUrl('https://meeting-pulse-app.web.app/privacy')}
+                  >
+                    Privacy Policy
+                  </button>
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: '2px 6px', fontSize: 12 }}
+                    onClick={() => void window.meetingPulse.openExternalUrl('https://meeting-pulse-app.web.app/terms')}
+                  >
+                    Terms of Service
+                  </button>
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: '2px 6px', fontSize: 12 }}
+                    onClick={() => void window.meetingPulse.openExternalUrl('https://meeting-pulse-app.web.app/support')}
+                  >
+                    Support &amp; FAQ
+                  </button>
+                </div>
               </div>
             </div>
           )}

@@ -516,13 +516,13 @@ export class FirebaseDesktopBridge {
 
   async sendPushRequest(payload: FirebasePushRequestPayload): Promise<{ ok: boolean; error?: string }> {
     if (!isFirebaseConfigured()) {
-      return { ok: false, error: 'Firebase project is not configured.' };
+      return { ok: false, error: 'Phone sync is not configured yet.' };
     }
     const session = await this.ensureSession();
     if (!session) {
       return {
         ok: false,
-        error: 'Sign in with a Google account first to pair Firebase push notifications.'
+        error: 'Sign in with Google first to sync phone notifications.'
       };
     }
 
@@ -534,7 +534,7 @@ export class FirebaseDesktopBridge {
         return {
           ok: false,
           error:
-            'No phone registered yet. Open MeetingPulse on your phone, sign into Firebase Cloud Sync, and tap Enable notifications.'
+            'No phone registered yet. Open MeetingPulse on your phone, sign in, and tap Enable Push Alerts.'
         };
       }
 
@@ -553,6 +553,39 @@ export class FirebaseDesktopBridge {
         session.idToken
       );
 
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+
+  async deleteCloudData(): Promise<{ ok: boolean; error?: string }> {
+    if (!isFirebaseConfigured()) {
+      return { ok: false, error: 'Phone sync is not configured yet.' };
+    }
+    const session = await this.ensureSession();
+    if (!session) {
+      this.signOut();
+      return { ok: true };
+    }
+
+    try {
+      const uid = session.uid;
+      const collections = ['devices', 'eventActions', 'upcomingMeetings', 'pushRequests'];
+      for (const sub of collections) {
+        const docs = await this.listDocs(`users/${uid}/${sub}`, session.idToken);
+        await Promise.all(
+          docs.map((d) => this.deleteByName(d.name, session.idToken).catch(() => undefined))
+        );
+      }
+      await this.deleteByName(
+        `projects/${FIREBASE_CONFIG.projectId}/databases/(default)/documents/users/${uid}`,
+        session.idToken
+      ).catch(() => undefined);
+      this.signOut();
       return { ok: true };
     } catch (err) {
       return {

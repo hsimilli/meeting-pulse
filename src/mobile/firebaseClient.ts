@@ -11,8 +11,10 @@ import {
 import {
   addDoc,
   collection,
+  deleteDoc,
   doc,
   Firestore,
+  getDocs,
   getFirestore,
   onSnapshot,
   setDoc
@@ -108,6 +110,25 @@ export async function signOutFirebase(): Promise<void> {
   const fb = ensureFirebase();
   if (!fb) return;
   await signOut(fb.auth);
+}
+
+export async function deleteCloudAccountData(
+  uid: string
+): Promise<{ ok: boolean; error?: string }> {
+  const fb = ensureFirebase();
+  if (!fb || !uid) return { ok: false, error: 'Sign in first.' };
+  try {
+    const subcollections = ['devices', 'eventActions', 'upcomingMeetings', 'pushRequests'];
+    for (const sub of subcollections) {
+      const snap = await getDocs(collection(fb.db, 'users', uid, sub));
+      await Promise.all(snap.docs.map((d) => deleteDoc(d.ref).catch(() => undefined)));
+    }
+    await deleteDoc(doc(fb.db, 'users', uid)).catch(() => undefined);
+    await signOut(fb.auth);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 export function subscribeCloudUserDoc(

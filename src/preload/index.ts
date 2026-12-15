@@ -47,7 +47,10 @@ const api: MeetingPulseAPI = {
   installUpdate: () => ipcRenderer.invoke('mp:install-update'),
   openReleasesPage: () => ipcRenderer.invoke('mp:open-releases'),
   sendTestMobilePush: () => ipcRenderer.invoke('mp:test-mobile-push'),
-  syncCloudNow: () => ipcRenderer.invoke('mp:sync-cloud-now')
+  syncCloudNow: () => ipcRenderer.invoke('mp:sync-cloud-now'),
+  deleteCloudData: () => ipcRenderer.invoke('mp:delete-cloud-data'),
+  setCloudSyncAccount: (email: string) => ipcRenderer.invoke('mp:set-cloud-account', email),
+  openExternalUrl: (url: string) => ipcRenderer.invoke('mp:open-external-url', url)
 };
 
 contextBridge.exposeInMainWorld('meetingPulse', api);

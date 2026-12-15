@@ -968,6 +968,30 @@ function registerIpcHandlers(): void {
   ipcMain.handle('mp:sync-cloud-now', async () => {
     await firebaseBridge.syncToCloud(enrichedMeetings, true);
   });
+
+  ipcMain.handle('mp:delete-cloud-data', async () => firebaseBridge.deleteCloudData());
+
+  ipcMain.handle('mp:set-cloud-account', async (_event, email: string) => {
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (!cleanEmail) {
+      return { ok: false, error: 'Select a valid Google account.' };
+    }
+    const tokens = store.getAccountTokens(cleanEmail);
+    if (!tokens || (!tokens.idToken && !tokens.accessToken)) {
+      return { ok: false, error: `Reconnect ${cleanEmail} first so Phone Sync can use it.` };
+    }
+    try {
+      await firebaseBridge.signInWithGoogleTokens(cleanEmail, tokens);
+      await firebaseBridge.syncToCloud(enrichedMeetings, true);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('mp:open-external-url', (_event, url: string) => {
+    openSafeExternal(url);
+  });
 }
 
 app.on('second-instance', () => {

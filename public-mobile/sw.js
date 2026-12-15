@@ -1,4 +1,4 @@
-const CACHE_NAME = 'meetingpulse-mobile-v11';
+const CACHE_NAME = 'meetingpulse-mobile-v12';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -82,6 +82,19 @@ self.addEventListener('fetch', (event) => {
 
   // Never cache version.json so remote update checks are always fresh
   if (url.pathname.endsWith('/version.json')) {
+    event.respondWith(fetch(req, { cache: 'no-store' }));
+    return;
+  }
+
+  // Keep static legal/support pages directly served without overwriting app-shell cache
+  if (
+    url.pathname === '/privacy' ||
+    url.pathname === '/privacy.html' ||
+    url.pathname === '/terms' ||
+    url.pathname === '/terms.html' ||
+    url.pathname === '/support' ||
+    url.pathname === '/support.html'
+  ) {
     event.respondWith(fetch(req, { cache: 'no-store' }));
     return;
   }

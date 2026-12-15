@@ -126,12 +126,33 @@ export const dispatchScheduledMeetingPushes = onSchedule(
   { schedule: 'every 1 minutes', region: 'europe-west1' },
   async () => {
     const nowMs = Date.now();
-    const usersSnap = await db.collection('users').where('pushEnabled', '==', true).get();
-    if (usersSnap.empty) return;
+    // Query only upcomingMeetings starting inside the active alert window across all users
+    const windowSnap = await db
+      .collectionGroup('upcomingMeetings')
+      .where('startMs', '>=', nowMs - 5 * 60_000)
+      .where('startMs', '<=', nowMs + 15 * 60_000)
+      .get();
+
+    if (windowSnap.empty) return;
+
+    const byUid = new Map<string, FirebaseFirestore.QueryDocumentSnapshot[]>();
+    for (const mDoc of windowSnap.docs) {
+      const uid = mDoc.ref.parent.parent?.id;
+      if (!uid) continue;
+      const list = byUid.get(uid) ?? [];
+      list.push(mDoc);
+      byUid.set(uid, list);
+    }
 
     await Promise.allSettled(
-      usersSnap.docs.map(async (userDoc) => {
-        const userData = userDoc.data() as {
+      Array.from(byUid.entries()).map(async ([uid, meetingDocs]) => {
+        const [userSnap, actionsSnap] = await Promise.all([
+          db.collection('users').doc(uid).get(),
+          db.collection('users').doc(uid).collection('eventActions').get()
+        ]);
+        if (!userSnap.exists) return;
+
+        const userData = userSnap.data() as {
           pushEnabled?: boolean;
           pushMode?: 'always' | 'away-or-high-risk' | 'takeover-only';
           pushPrivacyMode?: boolean;
@@ -139,20 +160,6 @@ export const dispatchScheduledMeetingPushes = onSchedule(
         };
         if (!userData.pushEnabled) return;
         if (typeof userData.pausedUntil === 'number' && userData.pausedUntil > nowMs) return;
-
-        const uid = userDoc.id;
-        const [meetingsSnap, actionsSnap] = await Promise.all([
-          db
-            .collection('users')
-            .doc(uid)
-            .collection('upcomingMeetings')
-            .where('startMs', '>=', nowMs - 5 * 60_000)
-            .where('startMs', '<=', nowMs + 15 * 60_000)
-            .get(),
-          db.collection('users').doc(uid).collection('eventActions').get()
-        ]);
-
-        if (meetingsSnap.empty) return;
 
         const actionMap = new Map<string, { action?: string; snoozedUntil?: number | null }>();
         for (const aDoc of actionsSnap.docs) {
@@ -163,7 +170,7 @@ export const dispatchScheduledMeetingPushes = onSchedule(
         const pushMode = userData.pushMode || 'away-or-high-risk';
         const privacyMode = Boolean(userData.pushPrivacyMode);
 
-        for (const mDoc of meetingsSnap.docs) {
+        for (const mDoc of meetingDocs) {
           const m = mDoc.data() as UpcomingMeetingDoc;
           if (!m.eventId || m.muted || typeof m.startMs !== 'number') continue;
 
@@ -224,5 +231,35 @@ export const dispatchScheduledMeetingPushes = onSchedule(
         }
       })
     );
+  }
+);
+
+export const cleanupExpiredCloudData = onSchedule(
+  { schedule: 'every 24 hours', region: 'europe-west1' },
+  async () => {
+    const nowMs = Date.now();
+    const [expiredMeetingsSnap, oldPushRequestsSnap] = await Promise.all([
+      db
+        .collectionGroup('upcomingMeetings')
+        .where('endMs', '<', nowMs - 24 * 3600_000)
+        .limit(400)
+        .get(),
+      db
+        .collectionGroup('pushRequests')
+        .where('createdAt', '<', nowMs - 7 * 24 * 3600_000)
+        .limit(400)
+        .get()
+    ]);
+
+    const deletes: Promise<unknown>[] = [];
+    for (const docSnap of expiredMeetingsSnap.docs) {
+      deletes.push(docSnap.ref.delete().catch(() => undefined));
+    }
+    for (const docSnap of oldPushRequestsSnap.docs) {
+      deletes.push(docSnap.ref.delete().catch(() => undefined));
+    }
+    if (deletes.length > 0) {
+      await Promise.all(deletes);
+    }
   }
 );

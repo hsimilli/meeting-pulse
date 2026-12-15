@@ -311,6 +311,9 @@ export interface MeetingPulseAPI {
   openReleasesPage: () => Promise<void>;
   sendTestMobilePush: () => Promise<{ ok: boolean; error?: string }>;
   syncCloudNow: () => Promise<void>;
+  deleteCloudData: () => Promise<{ ok: boolean; error?: string }>;
+  setCloudSyncAccount: (email: string) => Promise<{ ok: boolean; error?: string }>;
+  openExternalUrl: (url: string) => Promise<void>;
 }
 
 declare global {

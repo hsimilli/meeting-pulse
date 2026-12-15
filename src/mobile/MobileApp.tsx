@@ -10,6 +10,7 @@ import {
   LogOut,
   RefreshCw,
   SkipForward,
+  Trash2,
   Zap
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -23,6 +24,7 @@ import {
 } from './cloudMeetings';
 import {
   createCloudPushRequest,
+  deleteCloudAccountData,
   registerDeviceFcmToken,
   signInFirebaseWithGoogle,
   signOutFirebase,
@@ -80,6 +82,8 @@ export function MobileApp() {
   const [isStandalone, setIsStandalone] = useState(detectStandalone);
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [showIosInstallTip, setShowIosInstallTip] = useState(false);
+  const [confirmDeleteCloud, setConfirmDeleteCloud] = useState(false);
+  const [deletingCloud, setDeletingCloud] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<{
     available: boolean;
     remoteVersion?: string;
@@ -319,7 +323,9 @@ export function MobileApp() {
           </div>
           <h1 style={{ fontSize: 20, fontWeight: 800, marginBottom: 8 }}>MeetingPulse</h1>
           <p style={{ fontSize: 13.5, color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: 18 }}>
-            Smart, VIP-filtered meeting push alerts synced from your Windows app — 1-tap Join and cross-device silence.
+            Smart meeting push alerts synced from your Windows PC. Sign in once with the Google
+            account shown under Desktop &rarr; Phone Alerts &mdash; your phone automatically
+            receives alerts for every work and personal calendar connected on your PC.
           </p>
           <button
             className="m-btn m-btn-primary"
@@ -352,6 +358,11 @@ export function MobileApp() {
           {statusMsg && (
             <p style={{ fontSize: 12, color: '#fda4af', marginTop: 10 }}>{statusMsg}</p>
           )}
+          <div style={{ display: 'flex', justifyContent: 'center', gap: 14, marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--border)', fontSize: 12 }}>
+            <a href="./privacy" style={{ color: 'var(--text-secondary)' }}>Privacy</a>
+            <a href="./terms" style={{ color: 'var(--text-secondary)' }}>Terms</a>
+            <a href="./support" style={{ color: 'var(--text-secondary)' }}>Support</a>
+          </div>
         </div>
       </div>
     );
@@ -554,7 +565,9 @@ export function MobileApp() {
           </section>
         ) : (
           <section className="m-card" style={{ textAlign: 'center', padding: 22, color: 'var(--text-secondary)', fontSize: 13 }}>
-            No upcoming meetings synced yet. Open MeetingPulse on Windows and sign in with the same Google account.
+            No upcoming meetings synced yet. Open MeetingPulse on Windows and make sure{' '}
+            <strong>Phone Alerts</strong> is paired with <strong>{user.email}</strong> (meetings from
+            all your connected Google accounts sync automatically).
           </section>
         )}
 
@@ -604,18 +617,68 @@ export function MobileApp() {
           </section>
         )}
 
-        <footer style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 10, fontSize: 11.5, color: 'var(--text-muted)', paddingTop: 4 }}>
-          <span>v{__MOBILE_APP_VERSION__}</span>
-          <span>·</span>
-          <button
-            className="m-btn m-btn-ghost m-btn-sm"
-            style={{ padding: '4px 8px', fontSize: 11.5 }}
-            disabled={updateInfo.checking}
-            onClick={() => void checkUpdates(true)}
-          >
-            <RefreshCw size={11} />
-            {updateInfo.checking ? 'Checking…' : 'Check update'}
-          </button>
+        <footer style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, fontSize: 11.5, color: 'var(--text-muted)', paddingTop: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span>v{__MOBILE_APP_VERSION__}</span>
+            <span>·</span>
+            <button
+              className="m-btn m-btn-ghost m-btn-sm"
+              style={{ padding: '4px 8px', fontSize: 11.5 }}
+              disabled={updateInfo.checking}
+              onClick={() => void checkUpdates(true)}
+            >
+              <RefreshCw size={11} />
+              {updateInfo.checking ? 'Checking…' : 'Check update'}
+            </button>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', justifyContent: 'center' }}>
+            <a href="./privacy" style={{ color: 'var(--text-secondary)' }}>Privacy</a>
+            <a href="./terms" style={{ color: 'var(--text-secondary)' }}>Terms</a>
+            <a href="./support" style={{ color: 'var(--text-secondary)' }}>Support</a>
+            {!confirmDeleteCloud ? (
+              <button
+                className="m-btn m-btn-ghost m-btn-sm"
+                style={{ padding: '3px 8px', fontSize: 11.5, color: '#fda4af' }}
+                disabled={deletingCloud}
+                onClick={() => setConfirmDeleteCloud(true)}
+              >
+                <Trash2 size={11} />
+                Delete cloud data
+              </button>
+            ) : (
+              <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                <button
+                  className="m-btn m-btn-danger m-btn-sm"
+                  style={{ padding: '3px 8px', fontSize: 11 }}
+                  disabled={deletingCloud}
+                  onClick={async () => {
+                    if (!user?.uid) return;
+                    setDeletingCloud(true);
+                    const res = await deleteCloudAccountData(user.uid);
+                    setDeletingCloud(false);
+                    setConfirmDeleteCloud(false);
+                    if (res.ok) {
+                      setMeetings([]);
+                      setEventActions({});
+                      setFcmRegistered(false);
+                      setStatusMsg('Cloud data deleted and signed out.');
+                    } else {
+                      setStatusMsg(`Could not delete data: ${res.error}`);
+                    }
+                  }}
+                >
+                  {deletingCloud ? 'Deleting…' : 'Confirm delete'}
+                </button>
+                <button
+                  className="m-btn m-btn-secondary m-btn-sm"
+                  style={{ padding: '3px 8px', fontSize: 11 }}
+                  onClick={() => setConfirmDeleteCloud(false)}
+                >
+                  Cancel
+                </button>
+              </span>
+            )}
+          </div>
         </footer>
       </main>
     </div>
