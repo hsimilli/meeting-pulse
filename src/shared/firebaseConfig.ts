@@ -10,7 +10,7 @@ export const FIREBASE_CONFIG = {
 } as const;
 
 export const FIREBASE_VAPID_KEY =
-  'BGr469kNOKj5FxgSUb4CFAb5f1ViKwTUfd6Hltwxdkh-bjqVZGDzQHIaUQD_YedT7E0MxSzQQTVwTChhehFUlco';
+  'BK58hCUOQx5NfIuQvRj7YDN27Qi4XP6nsJXnjFq9ifgQzwYkhFXUiwpe6hFsHK3OLpfcvofdBJzO0doI3LPBjVA';
 
 export function isFirebaseConfigured(): boolean {
   return Boolean(
