@@ -280,7 +280,7 @@ export async function registerDeviceFcmToken(uid: string): Promise<FcmRegistrati
       ok: false,
       registered: false,
       needsVapidKey: true,
-      error: 'Web Push VAPID key is not configured.'
+      error: "Push notifications aren't configured yet."
     };
   }
   const supported = await isMessagingSupported().catch(() => false);
@@ -288,7 +288,7 @@ export async function registerDeviceFcmToken(uid: string): Promise<FcmRegistrati
     return {
       ok: false,
       registered: false,
-      error: 'Web Push is not supported in this browser mode.'
+      error: 'Push notifications are not supported in this browser mode. On iPhone, add this page to your Home Screen first.'
     };
   }
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
@@ -307,7 +307,11 @@ export async function registerDeviceFcmToken(uid: string): Promise<FcmRegistrati
       serviceWorkerRegistration: swReg
     });
     if (!token || token.length < 20) {
-      return { ok: false, registered: false, error: 'Browser did not return a valid FCM token.' };
+      return {
+        ok: false,
+        registered: false,
+        error: "Couldn't activate notifications in this browser. Try reopening the app."
+      };
     }
 
     const deviceId = getOrCreateMobileDeviceId();

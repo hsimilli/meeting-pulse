@@ -60,7 +60,7 @@ export class AppUpdaterController {
     autoUpdater.on('checking-for-update', () => {
       this.setState({
         status: 'checking',
-        message: 'Checking GitHub Releases for updates...',
+        message: 'Checking for updates...',
         checkedAt: Date.now()
       });
     });

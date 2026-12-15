@@ -1,7 +1,6 @@
 import { Bell, Check, Cloud, Copy, Lock, RefreshCw, Smartphone } from 'lucide-react';
 import QRCode from 'qrcode';
-import { useEffect, useMemo, useState } from 'react';
-import { buildMobileSyncPayload, buildMobileSyncUrl } from '../../shared/mobileSync';
+import { useEffect, useState } from 'react';
 import { AppSnapshot, MobilePushMode } from '../../shared/types';
 
 interface Props {
@@ -9,31 +8,18 @@ interface Props {
 }
 
 export function MobileCompanionTab({ snapshot }: Props) {
-  const { settings, learning, mobileAppUrl, cloudSync } = snapshot;
+  const { settings, mobileAppUrl, cloudSync } = snapshot;
   const mobilePush = settings.mobilePush;
 
   const [mobileAppQr, setMobileAppQr] = useState<string>('');
   const [mobilePushMsg, setMobilePushMsg] = useState<string | null>(null);
   const [sendingTestPush, setSendingTestPush] = useState(false);
   const [syncingCloud, setSyncingCloud] = useState(false);
-  const [includeSyncInQr, setIncludeSyncInQr] = useState(true);
-  const [copiedSync, setCopiedSync] = useState(false);
-
-  const syncPayload = useMemo(
-    () => buildMobileSyncPayload(settings, learning),
-    [settings, learning]
-  );
-
-  const syncUrl = useMemo(
-    () => buildMobileSyncUrl(mobileAppUrl, syncPayload),
-    [mobileAppUrl, syncPayload]
-  );
-
-  const displayedMobileUrl = includeSyncInQr ? syncUrl : mobileAppUrl;
+  const [copiedLink, setCopiedLink] = useState(false);
 
   useEffect(() => {
     let active = true;
-    void QRCode.toDataURL(displayedMobileUrl, {
+    void QRCode.toDataURL(mobileAppUrl, {
       width: 170,
       margin: 1,
       color: { dark: '#0f172a', light: '#ffffff' }
@@ -43,13 +29,13 @@ export function MobileCompanionTab({ snapshot }: Props) {
     return () => {
       active = false;
     };
-  }, [displayedMobileUrl]);
+  }, [mobileAppUrl]);
 
-  const handleCopySyncLink = async () => {
+  const handleCopyLink = async () => {
     try {
-      await navigator.clipboard.writeText(displayedMobileUrl);
-      setCopiedSync(true);
-      setTimeout(() => setCopiedSync(false), 2000);
+      await navigator.clipboard.writeText(mobileAppUrl);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2000);
     } catch {
       // Clipboard fallback ignored if denied
     }
@@ -60,11 +46,11 @@ export function MobileCompanionTab({ snapshot }: Props) {
       <div className="card">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
           <Smartphone size={17} color="#93c5fd" />
-          <h3 style={{ fontSize: 15, fontWeight: 700 }}>Firebase Mobile Web App</h3>
+          <h3 style={{ fontSize: 15, fontWeight: 700 }}>Phone Companion</h3>
         </div>
         <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 14 }}>
-          Open this Firebase-hosted URL on your phone and install it to your Home Screen for
-          real-time cloud sync, 1-tap Join, and background push alerts anywhere.
+          Scan this code with your phone to get smart meeting notifications, 1-tap Join, and
+          automatic sync with your laptop.
         </p>
 
         <div
@@ -82,7 +68,7 @@ export function MobileCompanionTab({ snapshot }: Props) {
           {mobileAppQr && (
             <img
               src={mobileAppQr}
-              alt="Mobile App QR Code"
+              alt="Phone Companion QR Code"
               style={{ width: 128, height: 128, borderRadius: 8, flexShrink: 0 }}
             />
           )}
@@ -96,35 +82,12 @@ export function MobileCompanionTab({ snapshot }: Props) {
               <strong>Android (Chrome):</strong> Tap Menu → <em>Install app</em>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 2 }}>
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={() => void handleCopySyncLink()}
-              >
-                {copiedSync ? <Check size={12} /> : <Copy size={12} />}
-                {copiedSync
-                  ? 'Copied!'
-                  : includeSyncInQr
-                    ? 'Copy Sync Link'
-                    : 'Copy App URL'}
+              <button className="btn btn-secondary btn-sm" onClick={() => void handleCopyLink()}>
+                {copiedLink ? <Check size={12} /> : <Copy size={12} />}
+                {copiedLink ? 'Copied!' : 'Copy Link'}
               </button>
             </div>
           </div>
-        </div>
-
-        <div className="toggle-row">
-          <div>
-            <div style={{ fontSize: 13, fontWeight: 600 }}>
-              Embed Pins &amp; Rules in QR Link
-            </div>
-            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-              Transfers {syncPayload.vipSeries.length} VIP, {syncPayload.mutedSeries.length} muted &amp;{' '}
-              {settings.headsUpMinutes}m alert settings locally (no OAuth secrets)
-            </div>
-          </div>
-          <button
-            className={`switch ${includeSyncInQr ? 'on' : ''}`}
-            onClick={() => setIncludeSyncInQr((v) => !v)}
-          />
         </div>
       </div>
 
@@ -132,7 +95,7 @@ export function MobileCompanionTab({ snapshot }: Props) {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Bell size={17} color="#6ee7b7" />
-            <h3 style={{ fontSize: 15, fontWeight: 700 }}>Firebase Cloud Sync &amp; Push (FCM)</h3>
+            <h3 style={{ fontSize: 15, fontWeight: 700 }}>Phone Alerts &amp; Sync</h3>
           </div>
           <button
             className={`switch ${mobilePush.enabled ? 'on' : ''}`}
@@ -144,8 +107,8 @@ export function MobileCompanionTab({ snapshot }: Props) {
           />
         </div>
         <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 12 }}>
-          Syncs settings, VIP/mute pins, and upcoming alerts via Cloud Firestore and delivers native
-          background push notifications directly to your phone through Firebase Cloud Messaging.
+          Keeps your VIP meetings and alert settings synced so your phone alerts you on time, even
+          when you step away from your desk.
         </p>
 
         <div
@@ -166,14 +129,14 @@ export function MobileCompanionTab({ snapshot }: Props) {
             <Cloud size={18} color={cloudSync.signedIn ? '#6ee7b7' : '#94a3b8'} />
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: 13, fontWeight: 600 }}>
-                {cloudSync.signedIn ? `Paired: ${cloudSync.email}` : 'Not synced to Firebase yet'}
+                {cloudSync.signedIn ? `Paired: ${cloudSync.email}` : 'Phone not linked yet'}
               </div>
               <div style={{ fontSize: 11.5, color: cloudSync.error ? '#fda4af' : 'var(--text-secondary)' }}>
                 {cloudSync.error
                   ? cloudSync.error
                   : cloudSync.signedIn
-                    ? `${cloudSync.registeredDevices} registered phone${cloudSync.registeredDevices === 1 ? '' : 's'}${cloudSync.lastSyncedAt ? ` · Last sync ${new Date(cloudSync.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`
-                    : 'Sign in with Google on Desktop & Phone with the same account to link them.'}
+                    ? `${cloudSync.registeredDevices} registered phone${cloudSync.registeredDevices === 1 ? '' : 's'}${cloudSync.lastSyncedAt ? ` · Last synced ${new Date(cloudSync.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`
+                    : 'Sign in with the same Google account on your laptop and phone to link them.'}
               </div>
             </div>
           </div>
@@ -188,12 +151,12 @@ export function MobileCompanionTab({ snapshot }: Props) {
             }}
           >
             <RefreshCw size={12} />
-            {syncingCloud ? 'Syncing...' : 'Sync Cloud'}
+            {syncingCloud ? 'Syncing...' : 'Sync Now'}
           </button>
         </div>
 
         <div className="field-group">
-          <label className="field-label">When to Push to Your Phone</label>
+          <label className="field-label">When to Alert Your Phone</label>
           <select
             className="input"
             value={mobilePush.mode}
@@ -204,18 +167,18 @@ export function MobileCompanionTab({ snapshot }: Props) {
             }
           >
             <option value="away-or-high-risk">
-              When away from laptop, high miss-risk, VIP, or takeover (Recommended)
+              Smart: when away, for VIP/important meetings, or right before start (Recommended)
             </option>
-            <option value="always">Always on every heads-up &amp; takeover</option>
-            <option value="takeover-only">Only at takeover popup</option>
+            <option value="always">Every reminder and final alert</option>
+            <option value="takeover-only">Only right before a meeting starts</option>
           </select>
         </div>
 
         <div className="toggle-row">
           <div>
-            <div style={{ fontSize: 13, fontWeight: 600 }}>Send Twice-Daily Briefings to Phone</div>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>Send Daily Briefings to Phone</div>
             <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-              Morning &amp; afternoon schedule summary push
+              Morning &amp; afternoon schedule summary notifications
             </div>
           </div>
           <button
@@ -232,10 +195,10 @@ export function MobileCompanionTab({ snapshot }: Props) {
           <div>
             <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
               <Lock size={13} color="#93c5fd" />
-              Privacy Mode (Hide Titles &amp; Links in Pushes)
+              Privacy Mode (Hide Titles &amp; Links)
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-              Sends generic &ldquo;Upcoming meeting&rdquo; pushes without exposing titles or join URLs
+              Shows &ldquo;Upcoming meeting&rdquo; on your lock screen without exposing titles or links
             </div>
           </div>
           <button
@@ -254,18 +217,18 @@ export function MobileCompanionTab({ snapshot }: Props) {
             disabled={sendingTestPush}
             onClick={async () => {
               setSendingTestPush(true);
-              setMobilePushMsg('Sending push via Firebase Cloud Messaging...');
+              setMobilePushMsg('Sending test notification to your phone...');
               const res = await window.meetingPulse.sendTestMobilePush();
               setSendingTestPush(false);
               setMobilePushMsg(
                 res.ok
-                  ? 'Push queued! Check your phone notification.'
-                  : `Push error: ${res.error}`
+                  ? 'Test sent! Check your phone.'
+                  : `Could not send: ${res.error}`
               );
             }}
           >
             <Bell size={13} />
-            {sendingTestPush ? 'Sending...' : 'Send Test Phone Push'}
+            {sendingTestPush ? 'Sending...' : 'Send Test Notification'}
           </button>
           {mobilePushMsg && (
             <span style={{ fontSize: 12, color: '#93c5fd' }}>{mobilePushMsg}</span>

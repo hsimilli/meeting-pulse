@@ -261,7 +261,7 @@ export function MobileApp() {
         stage: 'test',
         privacyMode: pushPrivacyMode
       });
-      setStatusMsg(res.ok ? 'Test push sent via Firebase.' : `Error: ${res.error}`);
+      setStatusMsg(res.ok ? 'Test notification sent!' : `Could not send: ${res.error}`);
     } finally {
       setTestingPush(false);
     }
@@ -427,7 +427,7 @@ export function MobileApp() {
                   Active
                 </>
               ) : (
-                'Setup Needed'
+                'Alerts Off'
               )}
             </span>
           </div>
@@ -463,7 +463,7 @@ export function MobileApp() {
                 onClick={() => void handleTogglePrivacy()}
               />
               <Lock size={12} color="#93c5fd" />
-              Privacy
+              Hide titles
             </label>
             <div style={{ display: 'flex', gap: 6 }}>
               <button className="m-btn m-btn-secondary m-btn-sm" onClick={() => void handleTogglePause()}>
@@ -497,7 +497,11 @@ export function MobileApp() {
                         {nextMeeting.importanceTier.toUpperCase()} {nextMeeting.importanceScore}
                       </span>
                       <span className={`m-badge m-badge-risk-${nextMeeting.missRiskLevel}`}>
-                        Risk {nextMeeting.missRiskLevel}
+                        {nextMeeting.missRiskLevel === 'high'
+                          ? 'High late risk'
+                          : nextMeeting.missRiskLevel === 'medium'
+                            ? 'Med late risk'
+                            : 'Low late risk'}
                       </span>
                     </div>
                     <span

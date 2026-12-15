@@ -1,5 +1,7 @@
 param(
-  [switch]$SkipBuild
+  [switch]$SkipBuild,
+  [string]$Notes,
+  [string]$NotesFile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,6 +20,62 @@ $blockmapPath = "$setupPath.blockmap"
 $portablePath = Join-Path $rootDir "release\MeetingPulse-$version-Portable.exe"
 $latestYmlPath = Join-Path $rootDir 'release\latest.yml'
 
+function Resolve-ReleaseNotes {
+  param(
+    [string]$Version,
+    [string]$ExplicitNotes,
+    [string]$ExplicitNotesFile,
+    [string]$RootDir
+  )
+
+  if ($ExplicitNotesFile) {
+    if (-not (Test-Path $ExplicitNotesFile)) {
+      throw "NotesFile not found: $ExplicitNotesFile"
+    }
+    $content = (Get-Content $ExplicitNotesFile -Raw).Trim()
+    if ($content) { return $content }
+  }
+
+  if ($ExplicitNotes -and $ExplicitNotes.Trim()) {
+    return $ExplicitNotes.Trim()
+  }
+
+  $changelogPath = Join-Path $RootDir 'CHANGELOG.md'
+  if (Test-Path $changelogPath) {
+    $lines = Get-Content $changelogPath
+    $escapedVer = [regex]::Escape($Version)
+    $capturing = $false
+    $captured = New-Object System.Collections.Generic.List[string]
+    foreach ($line in $lines) {
+      if ($line -match "^##\s+\[?$escapedVer\]?\b") {
+        $capturing = $true
+        continue
+      }
+      if ($capturing) {
+        if ($line -match '^##\s+') { break }
+        $captured.Add($line)
+      }
+    }
+    $section = ($captured -join "`n").Trim()
+    if ($section) { return $section }
+  }
+
+  $prevErr = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  $prevTag = (git describe --tags --abbrev=0 HEAD^ 2>$null)
+  if ($LASTEXITCODE -eq 0 -and $prevTag) {
+    $commits = git log "$prevTag..HEAD" --pretty=format:"- %s" 2>$null
+  } else {
+    $commits = git log -n 10 --pretty=format:"- %s" 2>$null
+  }
+  $ErrorActionPreference = $prevErr
+
+  if ($commits) {
+    return "### What's Changed`n`n" + ($commits -join "`n")
+  }
+  return "### What's New in MeetingPulse $tag`n`n- Improvements and reliability updates."
+}
+
 Write-Host "=== Publishing MeetingPulse $tag to GitHub Releases ($repo) ===" -ForegroundColor Cyan
 
 # Fetch GitHub token scoped only to this script process (does not switch global gh active user)
@@ -29,28 +87,33 @@ if (-not $env:GH_TOKEN) {
   $env:GH_TOKEN = $token.Trim()
 }
 
-if (-not $SkipBuild) {
-  npm test
-  if ($LASTEXITCODE -ne 0) { throw "Tests failed. Aborting release." }
+$resolvedNotes = Resolve-ReleaseNotes -Version $version -ExplicitNotes $Notes -ExplicitNotesFile $NotesFile -RootDir $rootDir
+$notesTmpFile = Join-Path $env:TEMP ("mp-release-notes-$version-" + [Guid]::NewGuid().ToString('N') + '.md')
+Set-Content -Path $notesTmpFile -Value $resolvedNotes -Encoding UTF8
 
-  node scripts/prepare-release.js
-  if ($LASTEXITCODE -ne 0) { throw "prepare-release failed." }
+try {
+  if (-not $SkipBuild) {
+    npm test
+    if ($LASTEXITCODE -ne 0) { throw "Tests failed. Aborting release." }
 
-  npm run build
-  if ($LASTEXITCODE -ne 0) { throw "build failed." }
+    node scripts/prepare-release.js
+    if ($LASTEXITCODE -ne 0) { throw "prepare-release failed." }
 
-  npx electron-builder --win --publish never
-  if ($LASTEXITCODE -ne 0) { throw "electron-builder build failed." }
-}
+    npm run build
+    if ($LASTEXITCODE -ne 0) { throw "build failed." }
 
-foreach ($reqPath in @($setupPath, $blockmapPath, $portablePath)) {
-  if (-not (Test-Path $reqPath)) {
-    throw "Required release artifact missing: $reqPath"
+    npx electron-builder --win --publish never
+    if ($LASTEXITCODE -ne 0) { throw "electron-builder build failed." }
   }
-}
 
-# Generate release/latest.yml deterministically for electron-updater
-$latestScript = @'
+  foreach ($reqPath in @($setupPath, $blockmapPath, $portablePath)) {
+    if (-not (Test-Path $reqPath)) {
+      throw "Required release artifact missing: $reqPath"
+    }
+  }
+
+  # Generate release/latest.yml deterministically for electron-updater
+  $latestScript = @'
 const fs = require('fs');
 const crypto = require('crypto');
 const [setupPath, setupName, version, outPath] = process.argv.slice(1);
@@ -72,24 +135,31 @@ const yml = [
 fs.writeFileSync(outPath, yml, 'utf8');
 '@
 
-node -e $latestScript $setupPath $setupName $version $latestYmlPath
-if ($LASTEXITCODE -ne 0) { throw "Failed to generate latest.yml." }
+  node -e $latestScript $setupPath $setupName $version $latestYmlPath
+  if ($LASTEXITCODE -ne 0) { throw "Failed to generate latest.yml." }
 
-# Ensure GitHub release exists (single atomic check/create avoids 422 race)
-$prevErrPref = $ErrorActionPreference
-$ErrorActionPreference = 'Continue'
-$null = gh release view $tag --repo $repo --json id 2>$null
-$releaseExists = ($LASTEXITCODE -eq 0)
-$ErrorActionPreference = $prevErrPref
+  # Ensure GitHub release exists (single atomic check/create avoids 422 race)
+  $prevErrPref = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  $null = gh release view $tag --repo $repo --json id 2>$null
+  $releaseExists = ($LASTEXITCODE -eq 0)
+  $ErrorActionPreference = $prevErrPref
 
-if (-not $releaseExists) {
-  Write-Host "Creating GitHub release $tag..." -ForegroundColor Cyan
-  gh release create $tag --repo $repo --title "MeetingPulse $tag" --notes "MeetingPulse $tag"
-  if ($LASTEXITCODE -ne 0) { throw "Failed to create GitHub release $tag." }
+  if (-not $releaseExists) {
+    Write-Host "Creating GitHub release $tag..." -ForegroundColor Cyan
+    gh release create $tag --repo $repo --title "MeetingPulse $tag" --notes-file $notesTmpFile
+    if ($LASTEXITCODE -ne 0) { throw "Failed to create GitHub release $tag." }
+  } else {
+    Write-Host "Updating release title & notes on existing $tag..." -ForegroundColor Cyan
+    gh release edit $tag --repo $repo --title "MeetingPulse $tag" --notes-file $notesTmpFile
+    if ($LASTEXITCODE -ne 0) { throw "Failed to update GitHub release $tag notes." }
+  }
+
+  Write-Host "Uploading release assets to $tag..." -ForegroundColor Cyan
+  gh release upload $tag $latestYmlPath $setupPath $blockmapPath $portablePath --repo $repo --clobber
+  if ($LASTEXITCODE -ne 0) { throw "Failed to upload release assets." }
+} finally {
+  Remove-Item -Path $notesTmpFile -Force -ErrorAction SilentlyContinue
 }
-
-Write-Host "Uploading release assets to $tag..." -ForegroundColor Cyan
-gh release upload $tag $latestYmlPath $setupPath $blockmapPath $portablePath --repo $repo --clobber
-if ($LASTEXITCODE -ne 0) { throw "Failed to upload release assets." }
 
 Write-Host "=== Published MeetingPulse $tag ===" -ForegroundColor Green

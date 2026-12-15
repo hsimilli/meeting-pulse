@@ -38,6 +38,47 @@ interface Props {
 
 type Tab = 'today' | 'learning' | 'google' | 'mobile' | 'settings';
 
+function formatTierLabel(tier: EnrichedMeeting['importance']['tier']): string {
+  if (tier === 'vip') return 'VIP';
+  if (tier === 'high') return 'High';
+  if (tier === 'normal') return 'Normal';
+  return 'Low';
+}
+
+function formatRiskLabel(level: EnrichedMeeting['missRisk']['level']): string {
+  if (level === 'high') return 'High late risk';
+  if (level === 'medium') return 'Med late risk';
+  return 'Low late risk';
+}
+
+function formatActivityCategory(cat: AppSnapshot['activity']['category']): string {
+  if (cat === 'deep-focus') return 'Deep Focus';
+  if (cat === 'active-call') return 'In a Call';
+  if (cat === 'browser') return 'Browsing';
+  if (cat === 'idle') return 'Away';
+  return 'Active';
+}
+
+function formatActionLabel(act: string): string {
+  if (act === 'joined') return 'Joined';
+  if (act === 'already-in') return 'In Call';
+  if (act === 'skipped') return 'Skipped';
+  return 'Missed';
+}
+
+function formatSlotLabel(slot: string): string {
+  if (slot === 'early-morning') return 'Early Morning';
+  if (slot === 'late-morning') return 'Late Morning';
+  if (slot === 'early-afternoon') return 'Early Afternoon';
+  return 'Late Afternoon';
+}
+
+function formatAvgLate(sec: number): string {
+  if (sec > 0) return `avg +${sec}s late`;
+  if (sec < 0) return `avg ${Math.abs(sec)}s early`;
+  return 'avg on time';
+}
+
 export function DashboardView({ snapshot }: Props) {
   const [tab, setTab] = useState<Tab>('today');
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -165,7 +206,7 @@ export function DashboardView({ snapshot }: Props) {
           </div>
           <div className="brand-text">
             <h1>MeetingPulse</h1>
-            <span>Adaptive Alert Engine</span>
+            <span>Smart Meeting Alerts</span>
           </div>
         </div>
 
@@ -182,7 +223,7 @@ export function DashboardView({ snapshot }: Props) {
             onClick={() => setTab('learning')}
           >
             <Brain size={16} />
-            Learning Insights
+            My Patterns
           </button>
           <button
             className={`nav-item ${tab === 'google' ? 'active' : ''}`}
@@ -201,7 +242,7 @@ export function DashboardView({ snapshot }: Props) {
             onClick={() => setTab('mobile')}
           >
             <Smartphone size={16} />
-            <span style={{ flex: 1 }}>Mobile Companion</span>
+            <span style={{ flex: 1 }}>Phone Alerts</span>
             {settings.mobilePush.enabled && (
               <span className="badge badge-risk-low" style={{ fontSize: 10, padding: '1px 6px' }}>
                 Push On
@@ -237,7 +278,7 @@ export function DashboardView({ snapshot }: Props) {
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text-secondary)', fontSize: 11.5 }}>
               <Activity size={13} color="#60a5fa" />
               <span>
-                Focus: <strong>{activity.category}</strong>
+                Status: <strong>{formatActivityCategory(activity.category)}</strong>
                 {activity.processName ? ` (${activity.processName})` : ''}
               </span>
             </div>
@@ -249,11 +290,11 @@ export function DashboardView({ snapshot }: Props) {
         <header className="dash-topbar">
           <div className="topbar-left">
             <h2 style={{ fontSize: 16, fontWeight: 700 }}>
-              {tab === 'today' && 'Schedule & Risk Overview'}
-              {tab === 'learning' && 'Local Learning & Lateness Patterns'}
-              {tab === 'google' && 'Google Accounts & Calendar Selection'}
-              {tab === 'mobile' && 'iPhone & Android Mobile Companion'}
-              {tab === 'settings' && 'Escalation, Briefing & Windows Settings'}
+              {tab === 'today' && "Today's Schedule"}
+              {tab === 'learning' && 'Your Punctuality & Patterns'}
+              {tab === 'google' && 'Google Calendars'}
+              {tab === 'mobile' && 'Phone Alerts (iPhone & Android)'}
+              {tab === 'settings' && 'Alert & App Settings'}
             </h2>
             {syncStatus.error && (
               <span className="badge badge-risk-high" title={syncStatus.error}>
@@ -283,14 +324,14 @@ export function DashboardView({ snapshot }: Props) {
               onClick={() => void window.meetingPulse.triggerTestAlert('heads-up')}
             >
               <Bell size={13} />
-              Test 3m
+              Preview Reminder
             </button>
             <button
               className="btn btn-danger btn-sm"
               onClick={() => void window.meetingPulse.triggerTestAlert('takeover')}
             >
               <ShieldAlert size={13} />
-              Test Takeover
+              Preview Full Alert
             </button>
             <button
               className={`btn btn-sm ${isPaused ? 'btn-primary' : 'btn-ghost'}`}
@@ -429,12 +470,12 @@ export function DashboardView({ snapshot }: Props) {
                     <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 4 }}>
                       {hasBundledGoogleAuth
                         ? 'Connect your Google Calendar to get started'
-                        : 'Running in Demo Mode (no bundled Google OAuth key)'}
+                        : 'Explore in Demo Mode'}
                     </h3>
                     <p style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
                       {hasBundledGoogleAuth
                         ? 'Sign in with your Google account in one click so MeetingPulse can learn your schedule and alert you before meetings.'
-                        : 'You can test all alerts right now in Demo Mode, or configure an OAuth Desktop client in the Google Workspace tab.'}
+                        : 'Test alerts right now with sample meetings, or connect your Google account in the Google Accounts tab.'}
                     </p>
                     {googleStatusMsg && (
                       <p style={{ fontSize: 12, color: '#93c5fd', marginTop: 6 }}>{googleStatusMsg}</p>
@@ -495,10 +536,10 @@ export function DashboardView({ snapshot }: Props) {
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <span className="badge badge-high">UP NEXT</span>
                       <span className={`badge badge-${nextMeeting.importance.tier}`}>
-                        Importance {nextMeeting.importance.score} ({nextMeeting.importance.tier.toUpperCase()})
+                        {formatTierLabel(nextMeeting.importance.tier)} · {nextMeeting.importance.score}
                       </span>
                       <span className={`badge badge-risk-${nextMeeting.missRisk.level}`}>
-                        Miss Risk {nextMeeting.missRisk.score} ({nextMeeting.missRisk.level.toUpperCase()})
+                        {formatRiskLabel(nextMeeting.missRisk.level)}
                       </span>
                     </div>
                     <h3 style={{ fontSize: 21, fontWeight: 700 }}>{nextMeeting.title}</h3>
@@ -509,9 +550,9 @@ export function DashboardView({ snapshot }: Props) {
                         ? ` (${nextMeeting.accountEmail})`
                         : ''}
                       {heroLocation ? ` · ${heroLocation}` : ''}
-                      {' · '}Heads-up at{' '}
-                      <strong>{nextMeeting.missRisk.effectiveHeadsUpMin}m</strong>, Takeover at{' '}
-                      <strong>{nextMeeting.missRisk.effectiveTakeoverMin}m</strong>
+                      {' · '}Reminder{' '}
+                      <strong>{nextMeeting.missRisk.effectiveHeadsUpMin}m</strong> before · Full alert{' '}
+                      <strong>{nextMeeting.missRisk.effectiveTakeoverMin}m</strong> before
                     </div>
                     <div className="reason-chips">
                       {[...nextMeeting.importance.reasons, ...nextMeeting.missRisk.reasons].map((r) => (
@@ -646,13 +687,13 @@ export function DashboardView({ snapshot }: Props) {
                   </div>
                 </div>
                 <div className="card">
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Avg Join Offset</div>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Average Arrival</div>
                   <div className="kpi-value">
                     {avgOffset > 0 ? `+${avgOffset}s late` : `${Math.abs(avgOffset)}s early`}
                   </div>
                 </div>
                 <div className="card">
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Tracked Decisions</div>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Meetings Tracked</div>
                   <div className="kpi-value">{learning.history.length}</div>
                 </div>
               </div>
@@ -660,9 +701,9 @@ export function DashboardView({ snapshot }: Props) {
               <div className="card">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
                   <div>
-                    <h3 style={{ fontSize: 15, fontWeight: 700 }}>Time-of-Day Lateness Risk</h3>
+                    <h3 style={{ fontSize: 15, fontWeight: 700 }}>When You Tend to Run Late</h3>
                     <p style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                      MeetingPulse shifts heads-up &amp; takeover alerts earlier during windows where you tend to run late.
+                      MeetingPulse shifts reminders earlier during times of day when you&apos;re usually busy or running late.
                     </p>
                   </div>
                   <button
@@ -696,7 +737,7 @@ export function DashboardView({ snapshot }: Props) {
                           }}
                         >
                           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                            <strong style={{ fontSize: 13 }}>{slot.replace('-', ' ')}</strong>
+                            <strong style={{ fontSize: 13 }}>{formatSlotLabel(slot)}</strong>
                             <span
                               className={`badge ${
                                 latePct >= 45
@@ -710,7 +751,7 @@ export function DashboardView({ snapshot }: Props) {
                             </span>
                           </div>
                           <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                            {stats.totalEvents} meetings · avg offset {stats.emaLateSeconds}s
+                            {stats.totalEvents} meetings · {formatAvgLate(stats.emaLateSeconds)}
                           </div>
                         </div>
                       );
@@ -721,11 +762,11 @@ export function DashboardView({ snapshot }: Props) {
 
               <div className="card">
                 <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 10 }}>
-                  Learned Meeting Series &amp; VIP Pins
+                  VIP &amp; Muted Meetings
                 </h3>
                 {Object.values(learning.series).length === 0 ? (
                   <p style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-                    Join, skip, or pin meetings to train series importance.
+                    Join, skip, or star meetings to customize your alert priorities.
                   </p>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -785,7 +826,7 @@ export function DashboardView({ snapshot }: Props) {
               </div>
 
               <div className="card">
-                <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 10 }}>Recent Join Log</h3>
+                <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 10 }}>Recent Activity</h3>
                 {learning.history.slice(0, 10).map((h) => (
                   <div key={h.id} className="toggle-row" style={{ padding: '8px 0' }}>
                     <div>
@@ -795,7 +836,7 @@ export function DashboardView({ snapshot }: Props) {
                       </div>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span className="badge badge-normal">{h.action}</span>
+                      <span className="badge badge-normal">{formatActionLabel(h.action)}</span>
                       <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
                         {h.offsetSeconds > 0 ? `+${h.offsetSeconds}s` : `${h.offsetSeconds}s`}
                       </span>
@@ -823,10 +864,10 @@ export function DashboardView({ snapshot }: Props) {
                     </div>
                     <p style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
                       {googleAccounts.length > 0
-                        ? 'Add both your work Google Workspace account and personal @gmail.com account, then pick which calendars to monitor for each.'
+                        ? 'Connect your work and personal Google accounts (read-only access — we never edit your calendar).'
                         : oauthCredentialSource === 'none'
-                          ? 'Add a Google OAuth Desktop Client ID below once, or use a pre-configured build.'
-                          : 'Click Add Google Account to authorize read-only access to one or more Google accounts.'}
+                          ? 'Sign-in credentials need a one-time setup below before connecting Google Calendar.'
+                          : 'Click Sign in with Google for read-only access to one or more Google accounts.'}
                     </p>
                   </div>
 
@@ -984,14 +1025,14 @@ export function DashboardView({ snapshot }: Props) {
               <div className="card">
                 <details open={oauthCredentialSource === 'none'}>
                   <summary style={{ cursor: 'pointer', fontSize: 14, fontWeight: 700, color: 'var(--text-primary)' }}>
-                    Advanced / Publisher OAuth Configuration
-                    {hasBundledGoogleAuth && ' (Bundled credentials active)'}
+                    Developer / Custom Google API Setup (Optional)
+                    {hasBundledGoogleAuth && ' (Built-in sign-in active)'}
                   </summary>
 
                   <div style={{ marginTop: 14 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
                       <p style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                        Override bundled credentials or configure your own Google Cloud Desktop OAuth Client. Tokens are encrypted via Windows DPAPI.
+                        Only needed if you are self-hosting or using your own Google Cloud project. Sign-in tokens stay encrypted on your PC.
                       </p>
                       <button className="btn btn-secondary btn-sm" onClick={() => void handleImportJson()}>
                         <FolderOpen size={13} />
@@ -1071,11 +1112,11 @@ export function DashboardView({ snapshot }: Props) {
           {tab === 'settings' && (
             <div className="grid-2">
               <div className="card">
-                <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 12 }}>Alert Timing &amp; Escalation</h3>
+                <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 12 }}>Alert Timing</h3>
 
                 <div className="field-group">
                   <label className="field-label">
-                    Standard Heads-Up Banner ({settings.headsUpMinutes} min before)
+                    Early Reminder Banner ({settings.headsUpMinutes} min before)
                   </label>
                   <input
                     type="range"
@@ -1096,7 +1137,7 @@ export function DashboardView({ snapshot }: Props) {
 
                 <div className="field-group">
                   <label className="field-label">
-                    Screen Takeover Popup ({settings.takeoverMinutes} min before)
+                    Full-Screen Alert ({settings.takeoverMinutes} min before)
                   </label>
                   <input
                     type="range"
@@ -1132,9 +1173,9 @@ export function DashboardView({ snapshot }: Props) {
 
                 <div className="toggle-row">
                   <div>
-                    <div style={{ fontSize: 13, fontWeight: 600 }}>Adaptive Early Escalation</div>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>Smart Early Reminders</div>
                     <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                      Alert 2-3m earlier when miss risk is high
+                      Alert 2–3 minutes earlier when you&apos;re likely to run late
                     </div>
                   </div>
                   <button
@@ -1168,7 +1209,7 @@ export function DashboardView({ snapshot }: Props) {
                   <div>
                     <div style={{ fontSize: 13, fontWeight: 600 }}>Alert Sound Chime</div>
                     <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                      Play soft chime on heads-up &amp; takeover
+                      Play soft chime on reminders and alerts
                     </div>
                   </div>
                   <button
@@ -1184,7 +1225,7 @@ export function DashboardView({ snapshot }: Props) {
 
               <div className="card">
                 <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 12 }}>
-                  Daily Briefings &amp; Local Sensing
+                  Daily Overviews &amp; Smart Sensing
                 </h3>
 
                 <div className="toggle-row">
@@ -1249,9 +1290,9 @@ export function DashboardView({ snapshot }: Props) {
 
                 <div className="toggle-row">
                   <div>
-                    <div style={{ fontSize: 13, fontWeight: 600 }}>Local Focus &amp; Call Sensing</div>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>Smart Focus &amp; Call Detection</div>
                     <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                      Checks foreground app locally (never stored) to detect deep focus or active calls
+                      Notices when you&apos;re in focus work or already on a call (checked locally, never saved)
                     </div>
                   </div>
                   <button
@@ -1304,7 +1345,7 @@ export function DashboardView({ snapshot }: Props) {
                     </div>
                     <p style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
                       {updateState.message ||
-                        'Checks GitHub Releases automatically on launch and every 4 hours.'}
+                        'Automatically checks for new versions on startup and every 4 hours.'}
                     </p>
                   </div>
 
@@ -1338,7 +1379,7 @@ export function DashboardView({ snapshot }: Props) {
                       className="btn btn-ghost btn-sm"
                       onClick={() => void window.meetingPulse.openReleasesPage()}
                     >
-                      GitHub Releases
+                      Release Notes
                       <ExternalLink size={12} />
                     </button>
                   </div>
@@ -1390,10 +1431,10 @@ function MeetingRow({
               <>
                 <span className={`badge badge-${meeting.importance.tier}`}>
                   {meeting.importance.tier === 'vip' && <Star size={10} />}
-                  Imp {meeting.importance.score}
+                  {formatTierLabel(meeting.importance.tier)} · {meeting.importance.score}
                 </span>
                 <span className={`badge badge-risk-${meeting.missRisk.level}`}>
-                  Risk {meeting.missRisk.score}
+                  {formatRiskLabel(meeting.missRisk.level)}
                 </span>
               </>
             )}
@@ -1419,7 +1460,7 @@ function MeetingRow({
             {meeting.userAction && (
               <span className="badge badge-risk-low">
                 <CheckCircle2 size={10} />
-                {meeting.userAction}
+                {formatActionLabel(meeting.userAction)}
               </span>
             )}
           </div>
@@ -1512,8 +1553,8 @@ function MeetingRow({
         >
           <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 6 }}>
             <Clock size={12} />
-            Alerts scheduled at {meeting.missRisk.effectiveHeadsUpMin}m heads-up /{' '}
-            {meeting.missRisk.effectiveTakeoverMin}m takeover
+            Alerts scheduled {meeting.missRisk.effectiveHeadsUpMin}m before (reminder) &amp;{' '}
+            {meeting.missRisk.effectiveTakeoverMin}m before (full alert)
           </div>
           <div className="reason-chips">
             {[...meeting.importance.reasons, ...meeting.missRisk.reasons].map((r) => (

@@ -37,7 +37,7 @@ export function BriefingView({ snapshot }: Props) {
               {isMorning ? 'Morning Calendar Briefing' : 'Afternoon Calendar Check-In'}
             </h2>
             <p style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-              Sorted by start time · importance &amp; lateness risk learned locally
+              Your schedule at a glance · priority &amp; timing personalized on your PC
             </p>
           </div>
         </div>
@@ -115,7 +115,7 @@ export function BriefingView({ snapshot }: Props) {
                   {m.missRisk.level === 'high' && (
                     <span className="badge badge-risk-high">
                       <ShieldAlert size={10} />
-                      Risk {m.missRisk.score}
+                      High late risk
                     </span>
                   )}
                   {(m.meetingLink || m.htmlLink) && (

@@ -88,10 +88,10 @@ export function AlertView({ snapshot }: Props) {
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <span className="badge badge-risk-medium">
                 <Clock size={11} />
-                {isTest ? 'Test Heads-Up' : 'Heads-Up'}
+                {isTest ? 'Preview Reminder' : 'Starting Soon'}
               </span>
               <span className={`badge badge-${meeting.importance.tier}`}>
-                {meeting.importance.tier.toUpperCase()} ({meeting.importance.score})
+                {meeting.importance.tier.toUpperCase()} · {meeting.importance.score}
               </span>
             </div>
             <span style={{ fontSize: 15, fontWeight: 800, color: '#fcd34d', fontVariantNumeric: 'tabular-nums' }}>
@@ -166,15 +166,15 @@ export function AlertView({ snapshot }: Props) {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span className="badge badge-risk-high">
               <AlertTriangle size={12} />
-              {isTest ? 'TEST TAKEOVER ALERT' : 'MEETING STARTING'}
+              {isTest ? 'PREVIEW FULL ALERT' : 'MEETING STARTING'}
             </span>
             <span className={`badge badge-${meeting.importance.tier}`}>
               <Sparkles size={11} />
-              Importance {meeting.importance.score}
+              Priority {meeting.importance.score}
             </span>
           </div>
           <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-            {keyboardArmed ? 'Enter: Join · Esc: Snooze 1m' : 'Shortcuts arming…'}
+            {keyboardArmed ? 'Enter: Join · Esc: Snooze 1m' : 'Shortcuts ready in a moment…'}
           </span>
         </div>
 
@@ -220,7 +220,7 @@ export function AlertView({ snapshot }: Props) {
           }}
         >
           <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>
-            Why MeetingPulse escalated this ({meeting.missRisk.level.toUpperCase()} miss risk · {meeting.missRisk.score}/100):
+            Why this alert popped up ({meeting.missRisk.level === 'high' ? 'high' : meeting.missRisk.level === 'medium' ? 'moderate' : 'low'} chance of running late):
           </div>
           <div className="reason-chips">
             {[...meeting.importance.reasons, ...meeting.missRisk.reasons].slice(0, 6).map((r) => (
