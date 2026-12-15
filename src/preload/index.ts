@@ -50,7 +50,8 @@ const api: MeetingPulseAPI = {
   syncCloudNow: () => ipcRenderer.invoke('mp:sync-cloud-now'),
   deleteCloudData: () => ipcRenderer.invoke('mp:delete-cloud-data'),
   setCloudSyncAccount: (email: string) => ipcRenderer.invoke('mp:set-cloud-account', email),
-  openExternalUrl: (url: string) => ipcRenderer.invoke('mp:open-external-url', url)
+  openExternalUrl: (url: string) => ipcRenderer.invoke('mp:open-external-url', url),
+  resetWindowPositions: () => ipcRenderer.invoke('mp:reset-window-positions')
 };
 
 contextBridge.exposeInMainWorld('meetingPulse', api);

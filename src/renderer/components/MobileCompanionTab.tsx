@@ -101,6 +101,10 @@ export function MobileCompanionTab({ snapshot }: Props) {
             <h3 style={{ fontSize: 15, fontWeight: 700 }}>Phone Alerts &amp; Sync</h3>
           </div>
           <button
+            type="button"
+            role="switch"
+            aria-checked={mobilePush.enabled}
+            aria-label="Toggle Phone Alerts"
             className={`switch ${mobilePush.enabled ? 'on' : ''}`}
             onClick={() =>
               void window.meetingPulse.updateSettings({
@@ -219,6 +223,10 @@ export function MobileCompanionTab({ snapshot }: Props) {
             </div>
           </div>
           <button
+            type="button"
+            role="switch"
+            aria-checked={mobilePush.sendBriefings}
+            aria-label="Toggle Daily Briefings to Phone"
             className={`switch ${mobilePush.sendBriefings ? 'on' : ''}`}
             onClick={() =>
               void window.meetingPulse.updateSettings({
@@ -239,6 +247,10 @@ export function MobileCompanionTab({ snapshot }: Props) {
             </div>
           </div>
           <button
+            type="button"
+            role="switch"
+            aria-checked={mobilePush.privacyMode}
+            aria-label="Toggle Privacy Mode"
             className={`switch ${mobilePush.privacyMode ? 'on' : ''}`}
             onClick={() =>
               void window.meetingPulse.updateSettings({

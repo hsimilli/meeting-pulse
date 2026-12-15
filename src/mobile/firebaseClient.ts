@@ -2,9 +2,11 @@ import { FirebaseApp, getApps, initializeApp } from 'firebase/app';
 import {
   Auth,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   User
 } from 'firebase/auth';
@@ -97,13 +99,48 @@ export function subscribeFirebaseAuth(cb: (user: User | null) => void): () => vo
   return onAuthStateChanged(fb.auth, cb);
 }
 
-export async function signInFirebaseWithGoogle(): Promise<User> {
+function isIosStandalonePwa(): boolean {
+  if (typeof navigator === 'undefined' || typeof window === 'undefined') return false;
+  const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const standalone =
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+    Boolean((navigator as unknown as { standalone?: boolean }).standalone);
+  return isIos && standalone;
+}
+
+export async function consumeFirebaseRedirectResult(): Promise<User | null> {
   const fb = ensureFirebase();
-  if (!fb) throw new Error('Firebase configuration is missing.');
+  if (!fb) return null;
+  const cred = await getRedirectResult(fb.auth);
+  return cred?.user ?? null;
+}
+
+export async function signInFirebaseWithGoogle(): Promise<User | null> {
+  const fb = ensureFirebase();
+  if (!fb) throw new Error('Sign-in configuration is missing.');
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
-  const cred = await signInWithPopup(fb.auth, provider);
-  return cred.user;
+
+  if (isIosStandalonePwa()) {
+    await signInWithRedirect(fb.auth, provider);
+    return null;
+  }
+
+  try {
+    const cred = await signInWithPopup(fb.auth, provider);
+    return cred.user;
+  } catch (err) {
+    const code = (err as { code?: string })?.code ?? '';
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment' ||
+      code === 'auth/web-storage-unsupported'
+    ) {
+      await signInWithRedirect(fb.auth, provider);
+      return null;
+    }
+    throw err;
+  }
 }
 
 export async function signOutFirebase(): Promise<void> {

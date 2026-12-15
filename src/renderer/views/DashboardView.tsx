@@ -87,6 +87,7 @@ export function DashboardView({ snapshot }: Props) {
   const [clientSecretDraft, setClientSecretDraft] = useState(snapshot.settings.googleClientSecret);
   const [googleStatusMsg, setGoogleStatusMsg] = useState<string | null>(null);
   const [connectingGoogle, setConnectingGoogle] = useState(false);
+  const [posResetMsg, setPosResetMsg] = useState(false);
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 1000);
@@ -296,6 +297,11 @@ export function DashboardView({ snapshot }: Props) {
               {tab === 'mobile' && 'Phone Alerts (iPhone & Android)'}
               {tab === 'settings' && 'Alert & App Settings'}
             </h2>
+            {tab === 'today' && settings.mode === 'demo' && (
+              <span className="badge badge-high" title="Sample schedule shown until you connect Google Calendar">
+                Sample Data (Demo)
+              </span>
+            )}
             {syncStatus.error && (
               <span className="badge badge-risk-high" title={syncStatus.error}>
                 Sync issue
@@ -1006,6 +1012,10 @@ export function DashboardView({ snapshot }: Props) {
                               )}
                             </div>
                             <button
+                              type="button"
+                              role="switch"
+                              aria-checked={checked}
+                              aria-label={`Monitor ${cal.summary}`}
                               className={`switch ${checked ? 'on' : ''}`}
                               onClick={() => {
                                 const next = checked
@@ -1179,6 +1189,10 @@ export function DashboardView({ snapshot }: Props) {
                     </div>
                   </div>
                   <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.adaptiveEscalation}
+                    aria-label="Toggle Smart Early Reminders"
                     className={`switch ${settings.adaptiveEscalation ? 'on' : ''}`}
                     onClick={() =>
                       void window.meetingPulse.updateSettings({
@@ -1196,6 +1210,10 @@ export function DashboardView({ snapshot }: Props) {
                     </div>
                   </div>
                   <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.showMiniBar}
+                    aria-label="Toggle Countdown Mini-Bar"
                     className={`switch ${settings.showMiniBar ? 'on' : ''}`}
                     onClick={() =>
                       void window.meetingPulse.updateSettings({
@@ -1213,6 +1231,10 @@ export function DashboardView({ snapshot }: Props) {
                     </div>
                   </div>
                   <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.soundEnabled}
+                    aria-label="Toggle Alert Sound Chime"
                     className={`switch ${settings.soundEnabled ? 'on' : ''}`}
                     onClick={() =>
                       void window.meetingPulse.updateSettings({
@@ -1220,6 +1242,25 @@ export function DashboardView({ snapshot }: Props) {
                       })
                     }
                   />
+                </div>
+
+                <div className="toggle-row">
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>Floating Alert Positions</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      Return the countdown pill &amp; reminder card to their default corners
+                    </div>
+                  </div>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={async () => {
+                      await window.meetingPulse.resetWindowPositions();
+                      setPosResetMsg(true);
+                      setTimeout(() => setPosResetMsg(false), 2500);
+                    }}
+                  >
+                    {posResetMsg ? 'Positions Reset!' : 'Reset Positions'}
+                  </button>
                 </div>
               </div>
 
@@ -1248,6 +1289,10 @@ export function DashboardView({ snapshot }: Props) {
                       }
                     />
                     <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.morningBriefingEnabled}
+                      aria-label="Toggle Morning Briefing"
                       className={`switch ${settings.morningBriefingEnabled ? 'on' : ''}`}
                       onClick={() =>
                         void window.meetingPulse.updateSettings({
@@ -1278,6 +1323,10 @@ export function DashboardView({ snapshot }: Props) {
                       }
                     />
                     <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.afternoonBriefingEnabled}
+                      aria-label="Toggle Afternoon Check-In"
                       className={`switch ${settings.afternoonBriefingEnabled ? 'on' : ''}`}
                       onClick={() =>
                         void window.meetingPulse.updateSettings({
@@ -1296,6 +1345,10 @@ export function DashboardView({ snapshot }: Props) {
                     </div>
                   </div>
                   <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.activitySensingEnabled}
+                    aria-label="Toggle Smart Focus and Call Detection"
                     className={`switch ${settings.activitySensingEnabled ? 'on' : ''}`}
                     onClick={() =>
                       void window.meetingPulse.updateSettings({
@@ -1313,6 +1366,10 @@ export function DashboardView({ snapshot }: Props) {
                     </div>
                   </div>
                   <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.autoLaunch}
+                    aria-label="Toggle Launch on Windows Startup"
                     className={`switch ${settings.autoLaunch ? 'on' : ''}`}
                     onClick={() =>
                       void window.meetingPulse.updateSettings({

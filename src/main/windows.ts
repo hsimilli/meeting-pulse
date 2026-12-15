@@ -213,6 +213,22 @@ export class WindowManager {
     }
   }
 
+  resetFloatingPositions(): void {
+    const primaryWorkArea = screen.getPrimaryDisplay().workArea;
+    if (this.miniBarWin && !this.miniBarWin.isDestroyed()) {
+      const bounds = resolveMiniBarBounds(null, screen.getAllDisplays(), primaryWorkArea, 440, 50);
+      this.miniBarWin.setBounds(bounds);
+    }
+    if (
+      this.alertWin &&
+      !this.alertWin.isDestroyed() &&
+      this.currentAlertStage === 'heads-up'
+    ) {
+      const bounds = resolveHeadsUpBounds(null, screen.getAllDisplays(), primaryWorkArea, 430, 248);
+      this.alertWin.setBounds(bounds);
+    }
+  }
+
   showAlert(stage: 'heads-up' | 'takeover'): void {
     const primary = screen.getPrimaryDisplay();
 

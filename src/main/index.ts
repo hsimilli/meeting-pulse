@@ -1009,6 +1009,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle('mp:open-external-url', (_event, url: string) => {
     openSafeExternal(url);
   });
+
+  ipcMain.handle('mp:reset-window-positions', () => {
+    store.setMiniBarPosition(null);
+    store.setHeadsUpPosition(null);
+    windowManager.resetFloatingPositions();
+  });
 }
 
 app.on('second-instance', () => {

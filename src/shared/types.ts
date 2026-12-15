@@ -314,6 +314,7 @@ export interface MeetingPulseAPI {
   deleteCloudData: () => Promise<{ ok: boolean; error?: string }>;
   setCloudSyncAccount: (email: string) => Promise<{ ok: boolean; error?: string }>;
   openExternalUrl: (url: string) => Promise<void>;
+  resetWindowPositions: () => Promise<void>;
 }
 
 declare global {

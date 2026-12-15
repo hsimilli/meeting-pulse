@@ -18,7 +18,7 @@ Previously your Desktop OAuth Client (`257780019984-...`) lived in a different G
      - **Privacy Policy URL:** `https://meeting-pulse-app.web.app/privacy`
      - **Terms of Service URL:** `https://meeting-pulse-app.web.app/terms`
      - **Authorized domain:** `meeting-pulse-app.web.app`
-     - **Scopes:** `openid`, `email`, `https://www.googleapis.com/auth/calendar.readonly`
+     - **Scopes:** `openid`, `userinfo.email`, `https://www.googleapis.com/auth/calendar.events.readonly`, `https://www.googleapis.com/auth/calendar.calendarlist.readonly`
    - **Create Desktop OAuth Client:** https://console.cloud.google.com/apis/credentials/oauthclient?project=meeting-pulse-app
      - Choose **Desktop app** → name it `MeetingPulse Windows` → download the `client_secret_*.json` and run:
        ```powershell
@@ -38,7 +38,7 @@ Record using Windows built-in Snipping Tool video recorder (**`Win + Shift + S`*
 4. **(0:40–0:45)** Show **Phone Alerts** QR code / synced countdown briefly, then stop recording, upload to YouTube as **Unlisted**, and paste the link into Google's OAuth Verification Center.
 
 **Scope justification copy for Google's form:**
-> *"MeetingPulse is a personal meeting-punctuality assistant for Windows with a phone push companion. It requests read-only Google Calendar access (`calendar.readonly`) solely to display upcoming meetings, detect start countdowns and video join links, and send timely reminders. Event data is never modified, sold, shared, or used for advertising."*
+> *"MeetingPulse is a personal meeting-punctuality assistant for Windows with a phone push companion. It requests narrow read-only Google Calendar access (`calendar.events.readonly` and `calendar.calendarlist.readonly`) solely to display upcoming meetings, detect start countdowns and video join links, and send timely reminders. Event data is never modified, sold, shared, or used for advertising."*
 
 ---
 

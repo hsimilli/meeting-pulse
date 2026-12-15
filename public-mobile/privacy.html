@@ -58,10 +58,11 @@
           Windows app and Phone Companion under your own private cloud profile.
         </li>
         <li>
-          <strong>Google Calendar Events (Read-Only):</strong> We use the
-          <code>calendar.readonly</code> scope strictly to read your calendar list and upcoming
-          events so MeetingPulse can calculate meeting start countdowns, surface join links, and
-          schedule reminders. We never create, edit, or delete your calendar events.
+          <strong>Google Calendar Events (Read-Only):</strong> We request the narrowest read-only
+          scopes (<code>calendar.events.readonly</code> and
+          <code>calendar.calendarlist.readonly</code>) strictly to read your calendar list and
+          upcoming events so MeetingPulse can calculate meeting start countdowns, surface join
+          links, and schedule reminders. We never create, edit, or delete your calendar events.
         </li>
         <li>
           <strong>Local PC Activity (Windows Only, Never Stored):</strong> If enabled, the Windows
@@ -107,8 +108,9 @@
 
       <h2>4. Retention &amp; 1-Click Data Deletion</h2>
       <p>
-        Past synced meetings are cleaned up automatically after 24 hours, and notification logs are
-        purged after 7 days. You can permanently delete all of your cloud-synced data at any time:
+        Past synced meetings are cleaned up automatically after 24 hours, notification logs after 7
+        days, and meeting action records after 30 days. You can permanently delete all of your
+        cloud-synced data at any time:
       </p>
       <ul>
         <li>On Desktop: open <strong>Phone Alerts &rarr; Delete Cloud Data</strong>.</li>

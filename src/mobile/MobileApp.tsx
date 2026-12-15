@@ -23,6 +23,7 @@ import {
   selectUpcomingActionableMeetings
 } from './cloudMeetings';
 import {
+  consumeFirebaseRedirectResult,
   createCloudPushRequest,
   deleteCloudAccountData,
   registerDeviceFcmToken,
@@ -127,6 +128,9 @@ export function MobileApp() {
     const unsubAuth = subscribeFirebaseAuth((nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
+    });
+    void consumeFirebaseRedirectResult().catch((err) => {
+      setStatusMsg(err instanceof Error ? err.message : String(err));
     });
     const unsubFcm = subscribeForegroundFcm((msg) => {
       if (getNotificationPermissionState() === 'granted') {
@@ -358,7 +362,21 @@ export function MobileApp() {
           {statusMsg && (
             <p style={{ fontSize: 12, color: '#fda4af', marginTop: 10 }}>{statusMsg}</p>
           )}
-          <div style={{ display: 'flex', justifyContent: 'center', gap: 14, marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--border)', fontSize: 12 }}>
+          <a
+            href="https://github.com/hsimilli/meeting-pulse/releases/latest"
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{
+              display: 'inline-block',
+              marginTop: 12,
+              fontSize: 12,
+              color: '#93c5fd',
+              textDecoration: 'none'
+            }}
+          >
+            Need the Windows app? Download for Windows
+          </a>
+          <div style={{ display: 'flex', justifyContent: 'center', gap: 14, marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--border)', fontSize: 12 }}>
             <a href="./privacy" style={{ color: 'var(--text-secondary)' }}>Privacy</a>
             <a href="./terms" style={{ color: 'var(--text-secondary)' }}>Terms</a>
             <a href="./support" style={{ color: 'var(--text-secondary)' }}>Support</a>
@@ -469,6 +487,8 @@ export function MobileApp() {
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
               <button
                 type="button"
+                role="switch"
+                aria-checked={pushPrivacyMode}
                 aria-label="Toggle Privacy Mode"
                 className={`m-switch ${pushPrivacyMode ? 'on' : ''}`}
                 onClick={() => void handleTogglePrivacy()}

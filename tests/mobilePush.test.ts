@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { buildWebPushMulticastPayload } from '../functions/src/pushLogic';
+import {
+  buildWebPushMulticastPayload,
+  evaluatePushRateLimit,
+  MAX_PUSHES_PER_HOUR,
+  TEST_PUSH_COOLDOWN_MS
+} from '../functions/src/pushLogic';
 import {
   buildFirebaseAlertPayload,
   buildFirebaseBriefingPayload,
@@ -168,5 +173,35 @@ describe('mobile push notifications (Firebase FCM)', () => {
     expect(isNewerRemoteBuild('2026-12-14T15:00:00.000Z', '2026-12-14T15:05:00.000Z')).toBe(true);
     expect(isNewerRemoteBuild('2026-12-14T15:00:00.000Z', '2026-12-14T15:00:00.000Z')).toBe(false);
     expect(isNewerRemoteBuild('2026-12-14T15:00:00.000Z', undefined)).toBe(false);
+  });
+
+  it('enforces 15s test push cooldown and 30/hr per-user Blaze ceiling', () => {
+    const hour0 = Date.UTC(2026, 11, 15, 10, 0, 0);
+    const first = evaluatePushRateLimit(undefined, 'test', hour0);
+    expect(first.allowed).toBe(true);
+    expect(first.nextState.hourCount).toBe(1);
+
+    // Repeating test push inside cooldown is blocked
+    const tooSoon = evaluatePushRateLimit(first.nextState, 'test', hour0 + TEST_PUSH_COOLDOWN_MS - 1000);
+    expect(tooSoon.allowed).toBe(false);
+    expect(tooSoon.reason).toContain('15 seconds');
+
+    // Alert push inside same hour still allowed until ceiling
+    let state = first.nextState;
+    for (let i = 1; i < MAX_PUSHES_PER_HOUR; i += 1) {
+      const step = evaluatePushRateLimit(state, 'alert', hour0 + i * 20_000);
+      expect(step.allowed).toBe(true);
+      state = step.nextState;
+    }
+
+    // 31st push in the same hour is blocked
+    const capped = evaluatePushRateLimit(state, 'alert', hour0 + 35 * 60_000);
+    expect(capped.allowed).toBe(false);
+    expect(capped.reason).toContain('30/hour');
+
+    // Next hour resets bucket cleanly
+    const nextHour = evaluatePushRateLimit(state, 'alert', hour0 + 3_600_000);
+    expect(nextHour.allowed).toBe(true);
+    expect(nextHour.nextState.hourCount).toBe(1);
   });
 });

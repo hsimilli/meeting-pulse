@@ -63,3 +63,56 @@ export function buildWebPushMulticastPayload(input: BuildPushMessageInput) {
     }
   };
 }
+
+export interface PushRateLimitState {
+  lastTestPushAt?: number;
+  hourBucket?: number;
+  hourCount?: number;
+}
+
+export const TEST_PUSH_COOLDOWN_MS = 15_000;
+export const MAX_PUSHES_PER_HOUR = 30;
+
+export function evaluatePushRateLimit(
+  state: PushRateLimitState | undefined,
+  kind: 'test' | 'alert' | 'briefing',
+  nowMs: number
+): { allowed: boolean; reason?: string; nextState: PushRateLimitState } {
+  const currentBucket = Math.floor(nowMs / 3_600_000);
+  const prevBucket = typeof state?.hourBucket === 'number' ? state.hourBucket : -1;
+  const currentCount = prevBucket === currentBucket ? state?.hourCount ?? 0 : 0;
+  const lastTest = typeof state?.lastTestPushAt === 'number' ? state.lastTestPushAt : 0;
+
+  if (kind === 'test' && lastTest > 0 && nowMs - lastTest < TEST_PUSH_COOLDOWN_MS) {
+    return {
+      allowed: false,
+      reason: 'Please wait 15 seconds between test notifications.',
+      nextState: {
+        lastTestPushAt: lastTest,
+        hourBucket: currentBucket,
+        hourCount: currentCount
+      }
+    };
+  }
+
+  if (currentCount >= MAX_PUSHES_PER_HOUR) {
+    return {
+      allowed: false,
+      reason: 'Hourly notification limit reached (30/hour). Please try again shortly.',
+      nextState: {
+        lastTestPushAt: lastTest,
+        hourBucket: currentBucket,
+        hourCount: currentCount
+      }
+    };
+  }
+
+  return {
+    allowed: true,
+    nextState: {
+      lastTestPushAt: kind === 'test' ? nowMs : lastTest,
+      hourBucket: currentBucket,
+      hourCount: currentCount + 1
+    }
+  };
+}

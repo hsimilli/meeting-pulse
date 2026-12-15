@@ -2,10 +2,20 @@ import * as admin from 'firebase-admin';
 import { setGlobalOptions } from 'firebase-functions/v2';
 import { onDocumentCreated } from 'firebase-functions/v2/firestore';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import { buildWebPushMulticastPayload, MOBILE_APP_URL } from './pushLogic';
+import {
+  buildWebPushMulticastPayload,
+  evaluatePushRateLimit,
+  MOBILE_APP_URL,
+  PushRateLimitState
+} from './pushLogic';
 
 admin.initializeApp();
-setGlobalOptions({ region: 'europe-west1', maxInstances: 5 });
+setGlobalOptions({
+  region: 'europe-west1',
+  maxInstances: 3,
+  timeoutSeconds: 30,
+  memory: '256MiB'
+});
 
 const db = admin.firestore();
 
@@ -41,7 +51,7 @@ interface UpcomingMeetingDoc {
 }
 
 async function getUserTokens(uid: string): Promise<{ ref: admin.firestore.DocumentReference; token: string }[]> {
-  const snap = await db.collection('users').doc(uid).collection('devices').get();
+  const snap = await db.collection('users').doc(uid).collection('devices').limit(5).get();
   const list: { ref: admin.firestore.DocumentReference; token: string }[] = [];
   for (const docSnap of snap.docs) {
     const data = docSnap.data() as UserDeviceDoc;
@@ -103,12 +113,35 @@ export const onPushRequestCreated = onDocumentCreated(
     if (data.status !== 'pending') return;
 
     const uid = event.params.uid;
-    const urgent = data.stage === 'takeover' || data.kind === 'test';
+    const kind = data.kind || 'alert';
+    const rateRef = db.collection('users').doc(uid).collection('_meta').doc('rateLimit');
+    const nowMs = Date.now();
+    const limitResult = await db.runTransaction(async (tx) => {
+      const rateSnap = await tx.get(rateRef);
+      const state = rateSnap.exists ? (rateSnap.data() as PushRateLimitState) : undefined;
+      const evalRes = evaluatePushRateLimit(state, kind, nowMs);
+      if (evalRes.allowed) {
+        tx.set(rateRef, evalRes.nextState, { merge: true });
+      }
+      return evalRes;
+    });
+
+    if (!limitResult.allowed) {
+      await snap.ref.update({
+        status: 'rate-limited',
+        sentCount: 0,
+        error: limitResult.reason || 'Rate limit exceeded.',
+        processedAt: Date.now()
+      });
+      return;
+    }
+
+    const urgent = data.stage === 'takeover' || kind === 'test';
     const result = await sendToUserDevices(uid, {
       title: data.title || 'MeetingPulse',
       body: data.body || '',
       url: data.url,
-      tag: `mp-${data.kind || 'push'}-${event.params.reqId}`,
+      tag: `mp-${kind}-${event.params.reqId}`,
       urgent,
       privacyMode: Boolean(data.privacyMode)
     });
@@ -131,6 +164,7 @@ export const dispatchScheduledMeetingPushes = onSchedule(
       .collectionGroup('upcomingMeetings')
       .where('startMs', '>=', nowMs - 5 * 60_000)
       .where('startMs', '<=', nowMs + 15 * 60_000)
+      .limit(500)
       .get();
 
     if (windowSnap.empty) return;
@@ -148,7 +182,7 @@ export const dispatchScheduledMeetingPushes = onSchedule(
       Array.from(byUid.entries()).map(async ([uid, meetingDocs]) => {
         const [userSnap, actionsSnap] = await Promise.all([
           db.collection('users').doc(uid).get(),
-          db.collection('users').doc(uid).collection('eventActions').get()
+          db.collection('users').doc(uid).collection('eventActions').limit(100).get()
         ]);
         if (!userSnap.exists) return;
 
@@ -238,7 +272,7 @@ export const cleanupExpiredCloudData = onSchedule(
   { schedule: 'every 24 hours', region: 'europe-west1' },
   async () => {
     const nowMs = Date.now();
-    const [expiredMeetingsSnap, oldPushRequestsSnap] = await Promise.all([
+    const [expiredMeetingsSnap, oldPushRequestsSnap, oldEventActionsSnap] = await Promise.all([
       db
         .collectionGroup('upcomingMeetings')
         .where('endMs', '<', nowMs - 24 * 3600_000)
@@ -248,6 +282,11 @@ export const cleanupExpiredCloudData = onSchedule(
         .collectionGroup('pushRequests')
         .where('createdAt', '<', nowMs - 7 * 24 * 3600_000)
         .limit(400)
+        .get(),
+      db
+        .collectionGroup('eventActions')
+        .where('updatedAt', '<', nowMs - 30 * 24 * 3600_000)
+        .limit(400)
         .get()
     ]);
 
@@ -256,6 +295,9 @@ export const cleanupExpiredCloudData = onSchedule(
       deletes.push(docSnap.ref.delete().catch(() => undefined));
     }
     for (const docSnap of oldPushRequestsSnap.docs) {
+      deletes.push(docSnap.ref.delete().catch(() => undefined));
+    }
+    for (const docSnap of oldEventActionsSnap.docs) {
       deletes.push(docSnap.ref.delete().catch(() => undefined));
     }
     if (deletes.length > 0) {
