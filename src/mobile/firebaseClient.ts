@@ -9,14 +9,13 @@ import {
   User
 } from 'firebase/auth';
 import {
+  addDoc,
   collection,
-  deleteDoc,
   doc,
   Firestore,
   getFirestore,
   onSnapshot,
-  setDoc,
-  addDoc
+  setDoc
 } from 'firebase/firestore';
 import {
   getMessaging,
@@ -25,24 +24,14 @@ import {
   onMessage
 } from 'firebase/messaging';
 import { FIREBASE_CONFIG, FIREBASE_VAPID_KEY, isFirebaseConfigured } from '../shared/firebaseConfig';
-import { EnrichedMeeting, MobilePushMode } from '../shared/types';
 import { sanitizeExternalUrl } from '../shared/urlSafety';
-import { EventActionState } from './mobileDefaults';
+import { CloudEventAction, CloudUpcomingMeeting } from './cloudMeetings';
 
 export interface CloudUserProfile {
   email?: string;
-  headsUpMinutes?: number;
-  takeoverMinutes?: number;
-  adaptiveEscalation?: boolean;
   pushEnabled?: boolean;
-  pushMode?: MobilePushMode;
-  pushSendBriefings?: boolean;
-  pushAwayThresholdSeconds?: number;
   pushPrivacyMode?: boolean;
   pausedUntil?: number | null;
-  vipSeries?: Array<{ key: string; label: string }>;
-  mutedSeries?: Array<{ key: string; label: string }>;
-  vipAttendees?: Array<{ email: string; displayName?: string }>;
   updatedAt: number;
 }
 
@@ -82,7 +71,7 @@ function safeDocId(raw: string): string {
   return encoded.slice(0, 120) || 'default';
 }
 
-export function getOrCreateMobileDeviceId(): string {
+function getOrCreateMobileDeviceId(): string {
   try {
     const existing = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
     if (existing && existing.length >= 8) return existing;
@@ -97,10 +86,6 @@ export function getOrCreateMobileDeviceId(): string {
   }
 }
 
-export function getFirebaseUser(): User | null {
-  return ensureFirebase()?.auth.currentUser ?? null;
-}
-
 export function subscribeFirebaseAuth(cb: (user: User | null) => void): () => void {
   const fb = ensureFirebase();
   if (!fb) {
@@ -112,9 +97,7 @@ export function subscribeFirebaseAuth(cb: (user: User | null) => void): () => vo
 
 export async function signInFirebaseWithGoogle(): Promise<User> {
   const fb = ensureFirebase();
-  if (!fb) {
-    throw new Error('Firebase configuration is missing.');
-  }
+  if (!fb) throw new Error('Firebase configuration is missing.');
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   const cred = await signInWithPopup(fb.auth, provider);
@@ -136,28 +119,71 @@ export function subscribeCloudUserDoc(
   return onSnapshot(
     doc(fb.db, 'users', uid),
     (snap) => {
-      if (!snap.exists()) {
-        onDoc(null);
-        return;
-      }
-      onDoc(snap.data() as CloudUserProfile);
+      onDoc(snap.exists() ? (snap.data() as CloudUserProfile) : null);
     },
-    () => {
-      // Ignore transient listener errors when offline
-    }
+    () => {}
+  );
+}
+
+export function subscribeCloudUpcomingMeetings(
+  uid: string,
+  onMeetings: (meetings: CloudUpcomingMeeting[]) => void
+): () => void {
+  const fb = ensureFirebase();
+  if (!fb || !uid) return () => {};
+  return onSnapshot(
+    collection(fb.db, 'users', uid, 'upcomingMeetings'),
+    (snap) => {
+      const next: CloudUpcomingMeeting[] = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        const eventId = typeof d.eventId === 'string' ? d.eventId : '';
+        const startMs = typeof d.startMs === 'number' ? d.startMs : NaN;
+        const endMs = typeof d.endMs === 'number' ? d.endMs : NaN;
+        if (!eventId || !Number.isFinite(startMs) || !Number.isFinite(endMs)) return;
+        const importanceTier =
+          d.importanceTier === 'vip' ||
+          d.importanceTier === 'high' ||
+          d.importanceTier === 'normal' ||
+          d.importanceTier === 'low'
+            ? d.importanceTier
+            : 'normal';
+        const missRiskLevel =
+          d.missRiskLevel === 'high' ||
+          d.missRiskLevel === 'medium' ||
+          d.missRiskLevel === 'low'
+            ? d.missRiskLevel
+            : 'low';
+        next.push({
+          eventId,
+          title: typeof d.title === 'string' ? d.title : 'Untitled meeting',
+          startMs,
+          endMs,
+          meetingUrl: typeof d.meetingUrl === 'string' ? d.meetingUrl : null,
+          calendarName: typeof d.calendarName === 'string' ? d.calendarName : null,
+          importanceScore:
+            typeof d.importanceScore === 'number' ? d.importanceScore : 50,
+          importanceTier,
+          missRiskLevel,
+          muted: Boolean(d.muted)
+        });
+      });
+      onMeetings(next);
+    },
+    () => {}
   );
 }
 
 export function subscribeCloudEventActions(
   uid: string,
-  onActions: (actions: Record<string, EventActionState>) => void
+  onActions: (actions: Record<string, CloudEventAction>) => void
 ): () => void {
   const fb = ensureFirebase();
   if (!fb || !uid) return () => {};
   return onSnapshot(
     collection(fb.db, 'users', uid, 'eventActions'),
     (snap) => {
-      const next: Record<string, EventActionState> = {};
+      const next: Record<string, CloudEventAction> = {};
       snap.forEach((docSnap) => {
         const d = docSnap.data() as Record<string, unknown>;
         const eventId = typeof d.eventId === 'string' ? d.eventId : '';
@@ -174,58 +200,34 @@ export function subscribeCloudEventActions(
       });
       onActions(next);
     },
-    () => {
-      // Ignore transient offline listener errors
-    }
+    () => {}
   );
 }
 
-export async function writeCloudUserDoc(uid: string, profile: CloudUserProfile): Promise<void> {
+export async function writeCloudUserDoc(
+  uid: string,
+  profile: CloudUserProfile
+): Promise<void> {
   const fb = ensureFirebase();
   if (!fb || !uid) return;
   const payload: Record<string, unknown> = {
     updatedAt: typeof profile.updatedAt === 'number' ? profile.updatedAt : Date.now()
   };
   if (typeof profile.email === 'string') payload.email = profile.email.slice(0, 200);
-  if (typeof profile.headsUpMinutes === 'number') {
-    payload.headsUpMinutes = Math.min(30, Math.max(1, Math.round(profile.headsUpMinutes)));
-  }
-  if (typeof profile.takeoverMinutes === 'number') {
-    payload.takeoverMinutes = Math.min(10, Math.max(0, Math.round(profile.takeoverMinutes)));
-  }
-  if (typeof profile.adaptiveEscalation === 'boolean') {
-    payload.adaptiveEscalation = profile.adaptiveEscalation;
-  }
-  if (typeof profile.pushEnabled === 'boolean') {
-    payload.pushEnabled = profile.pushEnabled;
-  }
-  if (profile.pushMode) payload.pushMode = profile.pushMode;
-  if (typeof profile.pushSendBriefings === 'boolean') {
-    payload.pushSendBriefings = profile.pushSendBriefings;
-  }
-  if (typeof profile.pushAwayThresholdSeconds === 'number') {
-    payload.pushAwayThresholdSeconds = Math.min(
-      600,
-      Math.max(10, Math.round(profile.pushAwayThresholdSeconds))
-    );
-  }
+  if (typeof profile.pushEnabled === 'boolean') payload.pushEnabled = profile.pushEnabled;
   if (typeof profile.pushPrivacyMode === 'boolean') {
     payload.pushPrivacyMode = profile.pushPrivacyMode;
   }
   if (profile.pausedUntil !== undefined) {
     payload.pausedUntil = profile.pausedUntil === null ? null : Number(profile.pausedUntil);
   }
-  if (Array.isArray(profile.vipSeries)) payload.vipSeries = profile.vipSeries.slice(0, 60);
-  if (Array.isArray(profile.mutedSeries)) payload.mutedSeries = profile.mutedSeries.slice(0, 60);
-  if (Array.isArray(profile.vipAttendees)) payload.vipAttendees = profile.vipAttendees.slice(0, 60);
-
   await setDoc(doc(fb.db, 'users', uid), payload, { merge: true });
 }
 
 export async function writeCloudEventAction(
   uid: string,
   eventId: string,
-  state: EventActionState
+  state: CloudEventAction
 ): Promise<void> {
   const fb = ensureFirebase();
   if (!fb || !uid || !eventId) return;
@@ -237,62 +239,6 @@ export async function writeCloudEventAction(
     snoozeCount: Math.min(100, Math.max(0, Math.round(state.snoozeCount || 0))),
     updatedAt: typeof state.updatedAt === 'number' ? state.updatedAt : Date.now()
   });
-}
-
-export async function deleteCloudEventAction(uid: string, eventId: string): Promise<void> {
-  const fb = ensureFirebase();
-  if (!fb || !uid || !eventId) return;
-  await deleteDoc(doc(fb.db, 'users', uid, 'eventActions', safeDocId(eventId.slice(0, 300))));
-}
-
-export async function syncCloudUpcomingMeetings(
-  uid: string,
-  meetings: EnrichedMeeting[]
-): Promise<void> {
-  const fb = ensureFirebase();
-  if (!fb || !uid) return;
-  const now = Date.now();
-  const candidates = meetings
-    .filter((m) => !m.isAllDay && m.userResponseStatus !== 'declined')
-    .filter((m) => {
-      const startMs = Date.parse(m.startIso);
-      const endMs = Date.parse(m.endIso);
-      return Number.isFinite(startMs) && endMs > now - 15 * 60_000 && startMs <= now + 12 * 3600_000;
-    })
-    .slice(0, 20);
-
-  await Promise.all(
-    candidates.map((m) => {
-      const startMs = Date.parse(m.startIso);
-      const endMs = Date.parse(m.endIso);
-      const safeUrl = sanitizeExternalUrl(m.meetingLink?.url || m.htmlLink);
-      return setDoc(
-        doc(fb.db, 'users', uid, 'upcomingMeetings', safeDocId(m.id)),
-        {
-          eventId: m.id.slice(0, 300),
-          title: (m.title || 'Untitled meeting').slice(0, 240),
-          startMs,
-          endMs,
-          meetingUrl: safeUrl ? safeUrl.slice(0, 2048) : null,
-          calendarName: m.calendarName ? m.calendarName.slice(0, 120) : null,
-          importanceScore: Math.min(100, Math.max(0, Math.round(m.importance.score))),
-          importanceTier: m.importance.tier,
-          missRiskLevel: m.missRisk.level,
-          effectiveHeadsUpMin: Math.min(
-            60,
-            Math.max(0, Math.round(m.missRisk.effectiveHeadsUpMin))
-          ),
-          effectiveTakeoverMin: Math.min(
-            60,
-            Math.max(0, Math.round(m.missRisk.effectiveTakeoverMin))
-          ),
-          muted: m.importance.pinned === 'muted',
-          updatedAt: now
-        },
-        { merge: true }
-      );
-    })
-  );
 }
 
 export async function createCloudPushRequest(
@@ -307,9 +253,7 @@ export async function createCloudPushRequest(
   }
 ): Promise<{ ok: boolean; error?: string }> {
   const fb = ensureFirebase();
-  if (!fb || !uid) {
-    return { ok: false, error: 'Sign in with Cloud Sync first.' };
-  }
+  if (!fb || !uid) return { ok: false, error: 'Sign in first.' };
   const safeUrl = sanitizeExternalUrl(params.url);
   try {
     await addDoc(collection(fb.db, 'users', uid, 'pushRequests'), {
@@ -330,15 +274,13 @@ export async function createCloudPushRequest(
 
 export async function registerDeviceFcmToken(uid: string): Promise<FcmRegistrationResult> {
   const fb = ensureFirebase();
-  if (!fb || !uid) {
-    return { ok: false, registered: false, error: 'Sign in with Cloud Sync first.' };
-  }
+  if (!fb || !uid) return { ok: false, registered: false, error: 'Sign in first.' };
   if (!EFFECTIVE_VAPID_KEY.trim()) {
     return {
       ok: false,
       registered: false,
       needsVapidKey: true,
-      error: 'Web Push VAPID key is not configured yet (VITE_FIREBASE_VAPID_KEY).'
+      error: 'Web Push VAPID key is not configured.'
     };
   }
   const supported = await isMessagingSupported().catch(() => false);
@@ -346,14 +288,14 @@ export async function registerDeviceFcmToken(uid: string): Promise<FcmRegistrati
     return {
       ok: false,
       registered: false,
-      error: 'Web Push (FCM) is not supported on this browser/mode.'
+      error: 'Web Push is not supported in this browser mode.'
     };
   }
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
     return {
       ok: false,
       registered: false,
-      error: 'Grant browser Notifications permission first.'
+      error: 'Allow browser notifications first.'
     };
   }
 
@@ -377,7 +319,7 @@ export async function registerDeviceFcmToken(uid: string): Promise<FcmRegistrati
       label:
         typeof navigator !== 'undefined'
           ? navigator.userAgent.slice(0, 95)
-          : 'MeetingPulse Mobile PWA',
+          : 'MeetingPulse Mobile',
       updatedAt: Date.now()
     });
     return { ok: true, registered: true, token };

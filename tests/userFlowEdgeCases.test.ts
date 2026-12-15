@@ -6,8 +6,7 @@ import { recordMeetingOutcome, scoreMissRisk } from '../src/main/learning';
 import { evaluateSchedulerTick } from '../src/main/scheduler';
 import { createDefaultLearningState, createDefaultSettings, StateStore } from '../src/main/store';
 import { buildWebPushMulticastPayload } from '../functions/src/pushLogic';
-import { createDefaultLearningState as createMobileLearning } from '../src/mobile/mobileDefaults';
-import { mergeMobileSyncPayload, MobilePersistedState } from '../src/mobile/mobileStore';
+import { CloudEventAction, CloudUpcomingMeeting, selectUpcomingActionableMeetings } from '../src/mobile/cloudMeetings';
 import { getNextActionableMeeting } from '../src/renderer/utils';
 import { fetchGoogleEvents } from '../src/shared/calendarApi';
 import { ActivityContext, CalendarEvent, EnrichedMeeting } from '../src/shared/types';
@@ -229,61 +228,29 @@ describe('v1.3 user flow & edge-case fixes', () => {
     expect(unsafeUrlPayload.data.url).toBe('https://meeting-pulse-app.web.app/');
   });
 
-  it('mergeMobileSyncPayload updates mobile timing, push privacy mode, and VIP/muted pins without dropping accounts', () => {
-    const baseState: MobilePersistedState = {
-      mode: 'google',
-      webClientId: 'client-123',
-      userEmail: 'alex@acme.com',
-      accounts: [
-        {
-          email: 'alex@acme.com',
-          accessToken: 'tok',
-          expiresAt: Date.now() + 3600_000,
-          selectedCalendarIds: ['primary'],
-          calendars: [],
-          lastSyncedAt: null,
-          error: null
-        }
-      ],
-      learningByMode: {
-        demo: createMobileLearning(false),
-        google: createMobileLearning(false)
-      },
-      eventActions: {},
-      soundEnabled: true,
-      notificationsEnabled: true,
-      pushEnabled: false,
-      pushPrivacyMode: false,
-      fcmToken: '',
-      headsUpMinutes: 3,
-      takeoverMinutes: 1,
-      adaptiveEscalation: true,
-      pausedUntil: null
+  it('selectUpcomingActionableMeetings filters muted/ended/handled events and sorts by startMs', () => {
+    const nowMs = Date.UTC(2026, 11, 14, 15, 0, 0);
+    const base = {
+      endMs: nowMs + 1_800_000,
+      importanceScore: 70,
+      importanceTier: 'high' as const,
+      missRiskLevel: 'medium' as const,
+      muted: false
+    };
+    const meetings: CloudUpcomingMeeting[] = [
+      { ...base, eventId: 'ended', title: 'Ended', startMs: nowMs - 3_600_000, endMs: nowMs - 60_000 },
+      { ...base, eventId: 'muted', title: 'Muted', startMs: nowMs + 60_000, muted: true },
+      { ...base, eventId: 'joined', title: 'Joined', startMs: nowMs + 120_000 },
+      { ...base, eventId: 'skipped', title: 'Skipped', startMs: nowMs + 180_000 },
+      { ...base, eventId: 'later', title: 'Later Standup', startMs: nowMs + 1_200_000 },
+      { ...base, eventId: 'next', title: 'VIP Board Sync', startMs: nowMs + 300_000, importanceTier: 'vip' }
+    ];
+    const actions: Record<string, CloudEventAction> = {
+      joined: { action: 'joined', snoozeCount: 0, updatedAt: nowMs },
+      skipped: { action: 'skipped', snoozeCount: 0, updatedAt: nowMs }
     };
 
-    const synced = mergeMobileSyncPayload(baseState, {
-      v: 1,
-      headsUpMinutes: 4,
-      takeoverMinutes: 6,
-      mobilePush: {
-        enabled: true,
-        mode: 'away-or-high-risk',
-        sendBriefings: true,
-        awayThresholdSeconds: 45,
-        privacyMode: true
-      },
-      vipSeries: [{ key: 'series:board', label: 'Board Sync' }],
-      mutedSeries: [{ key: 'series:chat', label: 'Coffee Chat' }],
-      vipAttendees: [{ email: 'ceo@acme.com', displayName: 'CEO' }]
-    });
-
-    expect(synced.accounts.length).toBe(1);
-    expect(synced.headsUpMinutes).toBe(4);
-    expect(synced.takeoverMinutes).toBe(3); // clamped < headsUpMinutes
-    expect(synced.pushEnabled).toBe(true);
-    expect(synced.pushPrivacyMode).toBe(true);
-    expect(synced.learningByMode.google.series['series:board'].pin).toBe('vip');
-    expect(synced.learningByMode.google.series['series:chat'].pin).toBe('muted');
-    expect(synced.learningByMode.google.attendees['ceo@acme.com'].pin).toBe('vip');
+    const result = selectUpcomingActionableMeetings(meetings, actions, nowMs);
+    expect(result.map((m) => m.eventId)).toEqual(['next', 'later']);
   });
 });
