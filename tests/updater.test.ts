@@ -19,4 +19,12 @@ describe('auto-updater environment detection', () => {
     expect(res.supported).toBe(false);
     expect(res.reason).toContain('MeetingPulse-Setup.exe');
   });
+
+  it('delegates updates to Microsoft Store when running as Store package', () => {
+    expect(detectUpdaterSupport(true, {}, true)).toEqual({
+      supported: false,
+      isStoreManaged: true,
+      reason: 'Updates are delivered automatically through the Microsoft Store.'
+    });
+  });
 });

@@ -88,4 +88,16 @@ describe('autoLaunch', () => {
       args: ['--minimized']
     });
   });
+
+  it('returns null for Microsoft Store builds (managed via MSIX StartupTask)', () => {
+    expect(
+      buildLoginItemSettings({
+        enabled: true,
+        platform: 'win32',
+        isPackaged: true,
+        isWindowsStore: true,
+        execPath: 'C:\\Program Files\\WindowsApps\\MeetingPulse\\MeetingPulse.exe'
+      })
+    ).toBeNull();
+  });
 });

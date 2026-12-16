@@ -17,6 +17,7 @@
     "prepare:release": "node scripts/prepare-release.js",
     "dist": "node scripts/prepare-release.js && npm run build && electron-builder --win",
     "dist:portable": "node scripts/prepare-release.js && npm run build && electron-builder --win portable",
+    "dist:store": "node scripts/prepare-release.js && npm run build && electron-builder --win appx --publish never",
     "release": "powershell -ExecutionPolicy Bypass -File scripts/publish-release.ps1",
     "start": "electron .",
     "dev:renderer": "vite",
@@ -76,6 +77,17 @@
     },
     "portable": {
       "artifactName": "MeetingPulse-${version}-Portable.exe"
+    },
+    "appx": {
+      "identityName": "hsimilli.MeetingPulse",
+      "publisher": "CN=52D26E03-3BC4-44A0-92FE-F6F1FBD0253E",
+      "publisherDisplayName": "hsimilli",
+      "applicationId": "MeetingPulse",
+      "displayName": "MeetingPulse",
+      "backgroundColor": "#0b101b",
+      "addAutoLaunchExtension": true,
+      "showNameOnTiles": true,
+      "artifactName": "MeetingPulse-${version}-Store.${ext}"
     }
   },
   "dependencies": {

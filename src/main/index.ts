@@ -465,32 +465,45 @@ function rebuildTrayMenu(): void {
             }
           ]
         },
-    {
-      label: 'Start with Windows',
-      type: 'checkbox',
-      checked: settings.autoLaunch,
-      click: (item) => {
-        applyAutoLaunch(item.checked);
-        store.updateSettings({ autoLaunch: item.checked });
-        broadcastSnapshot();
-      }
-    },
-    updater.getState().status === 'downloaded'
+    (Boolean((process as NodeJS.Process & { windowsStore?: boolean }).windowsStore)
       ? {
-          label: `Restart & Install Update v${updater.getState().availableVersion ?? ''}`,
+          label: 'Windows Startup Settings...',
           click: () => {
-            windowManager.setQuitting(true);
-            updater.quitAndInstall();
+            if (process.platform === 'win32') {
+              void shell.openExternal('ms-settings:startupapps');
+            }
           }
         }
       : {
-          label: 'Check for Updates...',
-          click: () => {
-            void updater.checkForUpdates().then(() => {
-              windowManager.openDashboard(true, 'settings');
-            });
+          label: 'Start with Windows',
+          type: 'checkbox',
+          checked: settings.autoLaunch,
+          click: (item) => {
+            applyAutoLaunch(item.checked);
+            store.updateSettings({ autoLaunch: item.checked });
+            broadcastSnapshot();
           }
-        },
+        }),
+    ...(updater.getState().isStoreManaged
+      ? []
+      : [
+          updater.getState().status === 'downloaded'
+            ? {
+                label: `Restart & Install Update v${updater.getState().availableVersion ?? ''}`,
+                click: () => {
+                  windowManager.setQuitting(true);
+                  updater.quitAndInstall();
+                }
+              }
+            : {
+                label: 'Check for Updates...',
+                click: () => {
+                  void updater.checkForUpdates().then(() => {
+                    windowManager.openDashboard(true, 'settings');
+                  });
+                }
+              }
+        ]),
     { type: 'separator' },
     {
       label: 'Quit MeetingPulse',
@@ -509,7 +522,8 @@ function applyAutoLaunch(enabled: boolean): void {
     platform: process.platform,
     isPackaged: app.isPackaged,
     execPath: process.execPath,
-    env: process.env
+    env: process.env,
+    isWindowsStore: Boolean((process as NodeJS.Process & { windowsStore?: boolean }).windowsStore)
   });
   if (loginSettings) {
     app.setLoginItemSettings(loginSettings);
@@ -1013,6 +1027,12 @@ function registerIpcHandlers(): void {
     store.setHeadsUpPosition(null);
     windowManager.resetFloatingPositions();
   });
+
+  ipcMain.handle('mp:open-startup-settings', () => {
+    if (process.platform === 'win32') {
+      void shell.openExternal('ms-settings:startupapps');
+    }
+  });
 }
 
 app.on('second-instance', () => {
@@ -1048,10 +1068,16 @@ void app.whenReady().then(async () => {
     onDashboardVisibilityChange: () => syncMiniBarVisibility()
   });
 
-  updater = new AppUpdaterController(app.getVersion(), app.isPackaged, () => {
-    rebuildTrayMenu();
-    broadcastSnapshot();
-  });
+  updater = new AppUpdaterController(
+    app.getVersion(),
+    app.isPackaged,
+    () => {
+      rebuildTrayMenu();
+      broadcastSnapshot();
+    },
+    process.env,
+    Boolean((process as NodeJS.Process & { windowsStore?: boolean }).windowsStore)
+  );
 
   firebaseBridge = new FirebaseDesktopBridge(store, () => {
     broadcastSnapshot();

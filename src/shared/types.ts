@@ -244,6 +244,7 @@ export interface UpdateState {
   message?: string;
   checkedAt?: number;
   releasesUrl: string;
+  isStoreManaged?: boolean;
 }
 
 export interface AppSnapshot {
@@ -315,6 +316,7 @@ export interface MeetingPulseAPI {
   setCloudSyncAccount: (email: string) => Promise<{ ok: boolean; error?: string }>;
   openExternalUrl: (url: string) => Promise<void>;
   resetWindowPositions: () => Promise<void>;
+  openWindowsStartupSettings: () => Promise<void>;
 }
 
 declare global {

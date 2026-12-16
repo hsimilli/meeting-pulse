@@ -5,8 +5,16 @@ export const RELEASES_URL = 'https://github.com/hsimilli/meeting-pulse/releases/
 
 export function detectUpdaterSupport(
   isPackaged: boolean,
-  env: NodeJS.ProcessEnv = process.env
-): { supported: boolean; reason?: string } {
+  env: NodeJS.ProcessEnv = process.env,
+  isWindowsStore = false
+): { supported: boolean; isStoreManaged?: boolean; reason?: string } {
+  if (isWindowsStore) {
+    return {
+      supported: false,
+      isStoreManaged: true,
+      reason: 'Updates are delivered automatically through the Microsoft Store.'
+    };
+  }
   if (env.PORTABLE_EXECUTABLE_DIR) {
     return {
       supported: false,
@@ -34,17 +42,21 @@ export class AppUpdaterController {
     currentVersion: string,
     isPackaged: boolean,
     onChange: (state: UpdateState) => void,
-    env: NodeJS.ProcessEnv = process.env
+    env: NodeJS.ProcessEnv = process.env,
+    isWindowsStore: boolean = Boolean(
+      (process as NodeJS.Process & { windowsStore?: boolean }).windowsStore
+    )
   ) {
     this.onChange = onChange;
-    const support = detectUpdaterSupport(isPackaged, env);
+    const support = detectUpdaterSupport(isPackaged, env, isWindowsStore);
     this.supported = support.supported;
 
     this.state = {
       currentVersion,
       status: support.supported ? 'idle' : 'unsupported',
       message: support.reason,
-      releasesUrl: RELEASES_URL
+      releasesUrl: RELEASES_URL,
+      isStoreManaged: Boolean(support.isStoreManaged)
     };
 
     if (this.supported) {

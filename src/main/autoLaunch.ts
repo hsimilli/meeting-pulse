@@ -4,6 +4,7 @@ export interface AutoLaunchOptions {
   isPackaged: boolean;
   execPath: string;
   env?: NodeJS.ProcessEnv;
+  isWindowsStore?: boolean;
 }
 
 /**
@@ -23,7 +24,7 @@ export function resolveAutoLaunchPath(
  * returning null for dev runs or non-Windows platforms.
  */
 export function buildLoginItemSettings(opts: AutoLaunchOptions): Electron.Settings | null {
-  if (opts.platform !== 'win32' || !opts.isPackaged) {
+  if (opts.platform !== 'win32' || !opts.isPackaged || opts.isWindowsStore) {
     return null;
   }
   return {

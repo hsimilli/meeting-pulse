@@ -34,18 +34,18 @@ function makeChunk(type, data) {
   return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
 }
 
-function encodeRgbaPng(size, rgba) {
-  const stride = size * 4;
-  const raw = Buffer.alloc((stride + 1) * size);
-  for (let y = 0; y < size; y++) {
+function encodeRgbaPngRect(width, height, rgba) {
+  const stride = width * 4;
+  const raw = Buffer.alloc((stride + 1) * height);
+  for (let y = 0; y < height; y++) {
     const rowStart = y * (stride + 1);
     raw[rowStart] = 0;
     raw.set(rgba.subarray(y * stride, (y + 1) * stride), rowStart + 1);
   }
 
   const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(size, 0);
-  ihdr.writeUInt32BE(size, 4);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
   ihdr[8] = 8;
   ihdr[9] = 6;
 
@@ -55,6 +55,10 @@ function encodeRgbaPng(size, rgba) {
     makeChunk('IDAT', zlib.deflateSync(raw, { level: 9 })),
     makeChunk('IEND', Buffer.alloc(0))
   ]);
+}
+
+function encodeRgbaPng(size, rgba) {
+  return encodeRgbaPngRect(size, size, rgba);
 }
 
 const ZAP_POLYGON = [
@@ -87,23 +91,32 @@ function insideRoundedSquare(x, y, halfSize, cornerRadius, center) {
   return dist <= cornerRadius;
 }
 
-function renderFlashIconPng(size, { fullBleed = false } = {}) {
-  const rgba = new Uint8Array(size * size * 4);
-  const center = size / 2;
-  const halfSize = size * 0.45;
-  const cornerRadius = size * 0.24;
-  const boltScale = size * (fullBleed ? 0.62 : 0.66);
+function renderFlashCanvasRgba({
+  width,
+  height,
+  originX = 0,
+  originY = 0,
+  iconSize = Math.min(width, height),
+  fullBleed = false,
+  backgroundRgba = null
+}) {
+  const rgba = new Uint8Array(width * height * 4);
+  const centerX = originX + iconSize / 2;
+  const centerY = originY + iconSize / 2;
+  const halfSize = iconSize * 0.45;
+  const cornerRadius = iconSize * 0.24;
+  const boltScale = iconSize * (fullBleed ? 0.62 : 0.66);
   const boltPoly = ZAP_POLYGON.map(([vx, vy]) => [
-    center + ((vx - 12) / 20) * boltScale,
-    center + ((vy - 12) / 20) * boltScale
+    centerX + ((vx - 12) / 20) * boltScale,
+    centerY + ((vy - 12) / 20) * boltScale
   ]);
-  const shadowOffsetY = Math.max(0.7, size * 0.028);
-  const glowRadius = size * 0.46;
-  const ss = size <= 48 ? 4 : 4;
+  const shadowOffsetY = Math.max(0.7, iconSize * 0.028);
+  const glowRadius = iconSize * 0.46;
+  const ss = 4;
   const invSamples = 1 / (ss * ss);
 
-  for (let py = 0; py < size; py++) {
-    for (let px = 0; px < size; px++) {
+  for (let py = 0; py < height; py++) {
+    for (let px = 0; px < width; px++) {
       let sumR = 0;
       let sumG = 0;
       let sumB = 0;
@@ -113,13 +126,22 @@ function renderFlashIconPng(size, { fullBleed = false } = {}) {
         const uy = py + (sy + 0.5) / ss;
         for (let sx = 0; sx < ss; sx++) {
           const ux = px + (sx + 0.5) / ss;
+          const inside = fullBleed
+            ? ux >= originX && ux <= originX + iconSize && uy >= originY && uy <= originY + iconSize
+            : insideRoundedSquare(ux - originX, uy - originY, halfSize, cornerRadius, iconSize / 2);
 
-          if (!fullBleed && !insideRoundedSquare(ux, uy, halfSize, cornerRadius, center)) {
+          if (!inside) {
+            if (backgroundRgba) {
+              sumR += backgroundRgba[0];
+              sumG += backgroundRgba[1];
+              sumB += backgroundRgba[2];
+              sumA += backgroundRgba[3];
+            }
             continue;
           }
 
-          const t = Math.max(0, Math.min(1, (ux + uy) / (2 * size)));
-          const glowDist = Math.hypot(ux - center, uy - (center - size * 0.04));
+          const t = Math.max(0, Math.min(1, ((ux - originX) + (uy - originY)) / (2 * iconSize)));
+          const glowDist = Math.hypot(ux - centerX, uy - (centerY - iconSize * 0.04));
           const glow = Math.max(0, 1 - glowDist / glowRadius);
 
           let r = 59 + t * (139 - 59) + glow * 22;
@@ -145,7 +167,7 @@ function renderFlashIconPng(size, { fullBleed = false } = {}) {
       }
 
       if (sumA > 0) {
-        const idx = (py * size + px) * 4;
+        const idx = (py * width + px) * 4;
         const avgA = sumA * invSamples;
         rgba[idx] = Math.round(sumR / (sumA / 255));
         rgba[idx + 1] = Math.round(sumG / (sumA / 255));
@@ -155,7 +177,31 @@ function renderFlashIconPng(size, { fullBleed = false } = {}) {
     }
   }
 
+  return rgba;
+}
+
+function renderFlashIconPng(size, { fullBleed = false } = {}) {
+  const rgba = renderFlashCanvasRgba({
+    width: size,
+    height: size,
+    iconSize: size,
+    fullBleed
+  });
   return encodeRgbaPng(size, rgba);
+}
+
+function renderWideTilePng(width, height) {
+  const iconSize = Math.round(height * 0.72);
+  const rgba = renderFlashCanvasRgba({
+    width,
+    height,
+    originX: (width - iconSize) / 2,
+    originY: (height - iconSize) / 2,
+    iconSize,
+    fullBleed: false,
+    backgroundRgba: [11, 16, 27, 255]
+  });
+  return encodeRgbaPngRect(width, height, rgba);
 }
 
 function renderMonochromeBadgePng(size = 96) {
@@ -252,6 +298,16 @@ function main() {
   fs.writeFileSync(path.join(buildDir, 'icon.png'), pngEntries[pngEntries.length - 1].buffer);
   fs.writeFileSync(path.join(buildDir, 'icon.ico'), buildMultiResIco(pngEntries));
 
+  // 1a. Generate Microsoft Store MSIX/AppX tile assets under build/appx/
+  const appxDir = path.join(buildDir, 'appx');
+  if (!fs.existsSync(appxDir)) {
+    fs.mkdirSync(appxDir, { recursive: true });
+  }
+  fs.writeFileSync(path.join(appxDir, 'StoreLogo.png'), renderFlashIconPng(50, { fullBleed: true }));
+  fs.writeFileSync(path.join(appxDir, 'Square44x44Logo.png'), renderFlashIconPng(44, { fullBleed: false }));
+  fs.writeFileSync(path.join(appxDir, 'Square150x150Logo.png'), renderFlashIconPng(150, { fullBleed: false }));
+  fs.writeFileSync(path.join(appxDir, 'Wide310x150Logo.png'), renderWideTilePng(310, 150));
+
   // 1b. Generate full-bleed maskable PWA icons inside public-mobile/
   const mobilePublicDir = path.join(rootDir, 'public-mobile');
   if (!fs.existsSync(mobilePublicDir)) {
@@ -301,7 +357,7 @@ function main() {
   }
 
   fs.writeFileSync(buildOAuthPath, JSON.stringify(oauthConfig, null, 2) + '\n', 'utf8');
-  console.log('Prepared build/icon.ico, build/icon.png, and build/oauth.config.json.');
+  console.log('Prepared build/icon.ico, build/icon.png, build/appx/*, and build/oauth.config.json.');
 }
 
 main();

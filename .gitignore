@@ -5,6 +5,7 @@ dist-mobile/
 release/
 oauth.config.json
 build/oauth.config.json
+build/appx/
 *client_secret*.json
 public-mobile/icon-*.png
 public-mobile/apple-touch-icon.png

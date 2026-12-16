@@ -1362,21 +1362,33 @@ export function DashboardView({ snapshot }: Props) {
                   <div>
                     <div style={{ fontSize: 13, fontWeight: 600 }}>Launch on Windows Startup</div>
                     <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                      Start minimized in system tray
+                      {updateState.isStoreManaged
+                        ? 'Managed in Windows Settings → Apps → Startup'
+                        : 'Start minimized in system tray'}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.autoLaunch}
-                    aria-label="Toggle Launch on Windows Startup"
-                    className={`switch ${settings.autoLaunch ? 'on' : ''}`}
-                    onClick={() =>
-                      void window.meetingPulse.updateSettings({
-                        autoLaunch: !settings.autoLaunch
-                      })
-                    }
-                  />
+                  {updateState.isStoreManaged ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => void window.meetingPulse.openWindowsStartupSettings()}
+                    >
+                      Open Startup Settings
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.autoLaunch}
+                      aria-label="Toggle Launch on Windows Startup"
+                      className={`switch ${settings.autoLaunch ? 'on' : ''}`}
+                      onClick={() =>
+                        void window.meetingPulse.updateSettings({
+                          autoLaunch: !settings.autoLaunch
+                        })
+                      }
+                    />
+                  )}
                 </div>
               </div>
 
@@ -1394,7 +1406,10 @@ export function DashboardView({ snapshot }: Props) {
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
                       <h3 style={{ fontSize: 15, fontWeight: 700 }}>App Updates</h3>
                       <span className="badge badge-normal">v{updateState.currentVersion}</span>
-                      {updateState.status === 'downloaded' && (
+                      {updateState.isStoreManaged && (
+                        <span className="badge badge-normal">Microsoft Store</span>
+                      )}
+                      {!updateState.isStoreManaged && updateState.status === 'downloaded' && (
                         <span className="badge badge-risk-low">
                           v{updateState.availableVersion} Ready
                         </span>
@@ -1407,30 +1422,32 @@ export function DashboardView({ snapshot }: Props) {
                   </div>
 
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                    {updateState.status === 'downloaded' ? (
-                      <button
-                        className="btn btn-primary btn-sm"
-                        onClick={() => void window.meetingPulse.installUpdate()}
-                      >
-                        <Download size={13} />
-                        Restart &amp; Install v{updateState.availableVersion}
-                      </button>
-                    ) : (
-                      <button
-                        className="btn btn-secondary btn-sm"
-                        disabled={
-                          updateState.status === 'checking' ||
-                          updateState.status === 'downloading'
-                        }
-                        onClick={() => void window.meetingPulse.checkForUpdates()}
-                      >
-                        <RefreshCw size={13} />
-                        {updateState.status === 'checking'
-                          ? 'Checking...'
-                          : updateState.status === 'downloading'
-                            ? `Downloading ${updateState.downloadPercent ?? 0}%`
-                            : 'Check for Updates'}
-                      </button>
+                    {!updateState.isStoreManaged && (
+                      updateState.status === 'downloaded' ? (
+                        <button
+                          className="btn btn-primary btn-sm"
+                          onClick={() => void window.meetingPulse.installUpdate()}
+                        >
+                          <Download size={13} />
+                          Restart &amp; Install v{updateState.availableVersion}
+                        </button>
+                      ) : (
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          disabled={
+                            updateState.status === 'checking' ||
+                            updateState.status === 'downloading'
+                          }
+                          onClick={() => void window.meetingPulse.checkForUpdates()}
+                        >
+                          <RefreshCw size={13} />
+                          {updateState.status === 'checking'
+                            ? 'Checking...'
+                            : updateState.status === 'downloading'
+                              ? `Downloading ${updateState.downloadPercent ?? 0}%`
+                              : 'Check for Updates'}
+                        </button>
+                      )
                     )}
                     <button
                       className="btn btn-ghost btn-sm"
