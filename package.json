@@ -1,6 +1,6 @@
 {
   "name": "meeting-pulse",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Windows adaptive Google Workspace calendar overview, countdown mini-bar, and unmissable meeting alerts.",
   "author": "MeetingPulse",
   "repository": {

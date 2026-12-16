@@ -24,6 +24,7 @@ import {
   SyncStatus
 } from '../shared/types';
 import { sampleLocalActivity, disposeActivityMonitor } from './activityMonitor';
+import { buildLoginItemSettings } from './autoLaunch';
 import { sanitizeExternalUrl } from '../shared/urlSafety';
 import { generateDemoEvents, getDemoCalendars } from './demoCalendar';
 import {
@@ -503,18 +504,15 @@ function rebuildTrayMenu(): void {
 }
 
 function applyAutoLaunch(enabled: boolean): void {
-  if (process.platform !== 'win32') return;
-  if (app.isPackaged) {
-    app.setLoginItemSettings({
-      openAtLogin: enabled,
-      path: process.execPath,
-      args: ['--minimized']
-    });
-  } else {
-    app.setLoginItemSettings({
-      openAtLogin: enabled,
-      args: ['--minimized']
-    });
+  const loginSettings = buildLoginItemSettings({
+    enabled,
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    execPath: process.execPath,
+    env: process.env
+  });
+  if (loginSettings) {
+    app.setLoginItemSettings(loginSettings);
   }
 }
 
@@ -1092,6 +1090,7 @@ void app.whenReady().then(async () => {
   }
 
   registerIpcHandlers();
+  applyAutoLaunch(store.getState().settings.autoLaunch);
 
   tray = new Tray(getTrayImage('normal'));
   tray.on('click', () => windowManager.openDashboard(true));

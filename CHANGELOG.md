@@ -2,6 +2,13 @@
 
 All notable changes to MeetingPulse are documented here in plain, human-readable language.
 
+## [1.6.1]
+
+- **Reliable Start with Windows:** MeetingPulse now automatically refreshes its Windows startup entry on every launch so it keeps starting after reboots even if the install folder changes or you run the Portable edition.
+- **Reset Window Positions:** Added a one-click **Reset Positions** button in Settings to snap the floating countdown pill and reminder card back to their default spots.
+- **Clearer Demo Mode & Accessibility:** Added a visible **Sample Data (Demo)** badge when viewing sample meetings and improved keyboard/screen-reader accessibility on Settings switches.
+- **Stronger Security & Cloud Safeguards:** Tightened desktop and mobile web security policies, added automatic cleanup of expired cloud sync records, and hardened server-side push rate limits.
+
 ## [1.6.0]
 
 - **Unified Google Sign-In:** Consolidated Desktop OAuth into the single `meeting-pulse-app` cloud project for simpler, consistent sign-in across Windows and Phone.
